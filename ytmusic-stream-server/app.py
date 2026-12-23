@@ -420,10 +420,11 @@ async def _octo_response(request: Optional[Request], deezer_id: int, endpoint: s
     data = {**_octo_credentials(), "id": _octo_id(deezer_id)}
     client = httpx.AsyncClient(timeout=httpx.Timeout(45, connect=5))
     try:
-        # v0.11 only resolves external IDs on /stream. Storage mode controls retention.
+        # Octo's file handler ignores Range on POST. Keep credentials in the form body.
+        byte_range = request.headers.get("range") if request else None
         upstream = await client.send(client.build_request(
-            "POST", url.rstrip("/") + "/rest/stream", data=data,
-            headers={"Range": request.headers["range"]} if request and "range" in request.headers else {},
+            "GET" if byte_range else "POST", url.rstrip("/") + "/rest/stream", data=data,
+            headers={"Range": byte_range} if byte_range else {},
         ), stream=True)
     except httpx.HTTPError as ex:
         await client.aclose()

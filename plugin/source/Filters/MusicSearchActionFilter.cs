@@ -6,6 +6,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using JellyMusicDiscovery.Services;
 using Jellyfin.Data.Enums;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
@@ -43,6 +45,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
     private readonly System.Net.Http.IHttpClientFactory _httpFactory;
     private readonly MediaBrowser.Controller.Net.IAuthorizationContext _authContext;
     private readonly MediaBrowser.Controller.Library.ILibraryManager _libraryManager;
+    private readonly IDtoService _dto;
     private readonly ILogger<MusicSearchActionFilter> _log;
 
     public MusicSearchActionFilter(
@@ -55,6 +58,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         System.Net.Http.IHttpClientFactory httpFactory,
         MediaBrowser.Controller.Net.IAuthorizationContext authContext,
         MediaBrowser.Controller.Library.ILibraryManager libraryManager,
+        IDtoService dto,
         ILogger<MusicSearchActionFilter> log)
     {
         _deezer = deezer;
@@ -66,6 +70,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         _httpFactory = httpFactory;
         _authContext = authContext;
         _libraryManager = libraryManager;
+        _dto = dto;
         _log = log;
     }
 
@@ -94,6 +99,18 @@ public class MusicSearchActionFilter : IAsyncResultFilter
                 cts.CancelAfter(TimeSpan.FromSeconds(3));
                 await TryAugmentAsync(ctx, term!, cts.Token).ConfigureAwait(false);
                 _log.LogInformation("[mdiscover-search] cache size after augment: {Size}", _cache.Count);
+            }
+            else if (ctx.Result is ObjectResult { Value: QueryResult<BaseItemDto> artistPage }
+                && ExtractIncludeItemTypes(ctx.HttpContext).Contains("MusicAlbum")
+                && TryGetDiscoveryArtist(ctx.HttpContext, out var artist))
+            {
+                var owned = await LibraryAlbumsAsync(ctx.HttpContext, artist, Guid.Empty);
+                if (owned.Count > 0)
+                {
+                    var titles = owned.Select(a => NormalizeTitle(a.Name)).ToHashSet();
+                    artistPage.Items = owned.Concat(artistPage.Items.Where(a => titles.Add(NormalizeTitle(a.Name)))).ToArray();
+                    artistPage.TotalRecordCount = artistPage.Items.Count;
+                }
             }
             else if (ShouldAugmentArtistAlbums(ctx))
             {
@@ -448,6 +465,40 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         _log.LogInformation("[mdiscover-search] playlist augment: appended {N} discovery playlists", addItems.Count);
     }
 
+    private bool TryGetDiscoveryArtist(HttpContext http, out string name)
+    {
+        name = string.Empty;
+        foreach (var key in new[] { "artistIds", "albumArtistIds", "contributingArtistIds", "parentId" })
+        {
+            if (TryGetGuidListFromQuery(http, key, out var ids) && ids.Count == 1
+                && _cache.TryGet(ids[0], out var entry) && entry is { Kind: "artist", Artist: { Length: > 0 } artist })
+            {
+                name = artist;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task<IReadOnlyList<BaseItemDto>> LibraryAlbumsAsync(HttpContext http, string artist, Guid parentId)
+    {
+        var user = (await _authContext.GetAuthorizationInfo(http.Request)).User;
+        if (user is null) return [];
+        var matches = _libraryManager.GetArtists([artist]);
+        if (!matches.TryGetValue(artist, out var artists) || artists.Length == 0) return [];
+
+        var albums = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            ParentId = parentId,
+            Recursive = true,
+            IncludeItemTypes = [BaseItemKind.MusicAlbum],
+            AlbumArtistIds = artists.Select(a => a.Id).ToArray(),
+            IsVirtualItem = false,
+        }, allowExternalContent: false);
+        var options = new DtoOptions(false);
+        return albums.Where(a => !a.IsDiscoveryStub()).Select(a => _dto.GetBaseItemDto(a, options, user)).ToArray();
+    }
+
     private bool ShouldAugmentArtistAlbums(ResultExecutingContext ctx)
     {
         var cfg = Plugin.Instance?.Configuration;
@@ -456,7 +507,8 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         var http = ctx.HttpContext;
         // Need an artist filter on the query.
         if (!TryGetGuidListFromQuery(http, "albumArtistIds", out var ids)
-            && !TryGetGuidListFromQuery(http, "artistIds", out ids))
+            && !TryGetGuidListFromQuery(http, "artistIds", out ids)
+            && !TryGetGuidListFromQuery(http, "contributingArtistIds", out ids))
             return false;
         if (ids.Count == 0) return false;
 
@@ -867,6 +919,34 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             return;
         }
 
+        // Jellyfin searches album titles, so an artist-name search can miss owned releases.
+        var types = ExtractIncludeItemTypes(http);
+        if ((types.Count == 0 || types.Contains("MusicAlbum")) && !http.Request.Path.StartsWithSegments("/Artists")
+            && !http.Request.Query.ContainsKey("artistIds") && !http.Request.Query.ContainsKey("albumArtistIds")
+            && (!int.TryParse(http.Request.Query["startIndex"], out var start) || start == 0))
+        {
+            Guid.TryParse(http.Request.Query["parentId"], out var parentId);
+            var owned = await LibraryAlbumsAsync(http, term.Trim(), parentId);
+            if (owned.Count > 0 && or.Value is QueryResult<BaseItemDto> items)
+            {
+                var ids = items.Items.Select(i => i.Id).ToHashSet();
+                var merged = items.Items.Concat(owned.Where(a => !ids.Contains(a.Id))).ToArray();
+                items.TotalRecordCount += merged.Length - items.Items.Count;
+                items.Items = merged;
+            }
+            else if (owned.Count > 0 && or.Value is SearchHintResult hints)
+            {
+                var ids = hints.SearchHints.Select(h => h.Id).ToHashSet();
+                var merged = hints.SearchHints.Concat(owned.Where(a => !ids.Contains(a.Id)).Select(a => new SearchHint
+                {
+                    Id = a.Id, Name = a.Name, Type = BaseItemKind.MusicAlbum, Album = a.Name,
+                    AlbumArtist = a.AlbumArtist, Artists = a.Artists, MediaType = MediaType.Unknown,
+                    PrimaryImageTag = a.ImageTags?.GetValueOrDefault(ImageType.Primary)
+                })).ToArray();
+                or.Value = new SearchHintResult(merged, merged.Length);
+            }
+        }
+
         // Fan out Deezer (artists/albums/tracks) and Apple iTunes (songs only)
         // in parallel. iTunes is treated as track-only — its API doesn't
         // return artists/albums in a way that matches Deezer's shape, and
@@ -1018,8 +1098,8 @@ public class MusicSearchActionFilter : IAsyncResultFilter
                 existingArtistNames.Add(item.Name.Trim());
             else if (item.Type == BaseItemKind.MusicAlbum)
             {
-                var key = $"{item.AlbumArtist ?? string.Empty}|{NormalizeTitle(item.Name)}";
-                existingAlbumKeys.Add(key);
+                existingAlbumKeys.Add(AlbumKey(item.AlbumArtist ?? item.AlbumArtists?.FirstOrDefault()?.Name
+                    ?? item.Artists?.FirstOrDefault(), item.Name));
             }
             else if (item.Type == BaseItemKind.Audio)
             {
@@ -1049,8 +1129,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         {
             foreach (var al in albums.Where(IsQualityAlbum))
             {
-                var key = $"{al.Artist?.Name ?? string.Empty}|{NormalizeTitle(al.Title)}";
-                if (existingAlbumKeys.Contains(key)) continue;
+                if (!existingAlbumKeys.Add(AlbumKey(al.Artist?.Name, al.Title))) continue;
                 var id = Services.DiscoveryManager.StubGuid("dz-album", al.Id.ToString());
                 _cache.Put(id, new DiscoveryItemCache.Entry
                 {
@@ -1170,6 +1249,9 @@ public class MusicSearchActionFilter : IAsyncResultFilter
     // -----------------------------------------------------------------
     // /Search/Hints — SearchHintResult
     // -----------------------------------------------------------------
+    private static string AlbumKey(string? artist, string? title) =>
+        $"{artist?.Trim()}|{NormalizeTitle(title)}";
+
     private SearchHintResult AugmentSearchHints(SearchHintResult sh,
         List<DeezerClient.DzArtist> artists,
         List<DeezerClient.DzAlbum> albums,
@@ -1184,8 +1266,12 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             _cache.Put(id, new DiscoveryItemCache.Entry { Kind = "artist", Artist = a.Name, DeezerArtistId = a.Id, PrimaryImageUrl = a.PictureXl ?? a.PictureBig });
             hits.Add(new SearchHint { Id = id, Name = a.Name ?? "", Type = BaseItemKind.MusicArtist, MediaType = MediaType.Unknown });
         }
+        var seenAlbums = sh.SearchHints.Where(h => h.Type == BaseItemKind.MusicAlbum)
+            .Select(h => AlbumKey(h.AlbumArtist ?? h.Artists?.FirstOrDefault(), h.Name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var al in albums.Where(IsQualityAlbum))
         {
+            if (!seenAlbums.Add(AlbumKey(al.Artist?.Name, al.Title))) continue;
             var id = Services.DiscoveryManager.StubGuid("dz-album", al.Id.ToString());
             _cache.Put(id, new DiscoveryItemCache.Entry { Kind = "album", Artist = al.Artist?.Name, AlbumName = al.Title, DeezerAlbumId = al.Id, DeezerArtistId = al.Artist?.Id, PrimaryImageUrl = al.CoverXl ?? al.CoverBig });
             hits.Add(new SearchHint { Id = id, Name = al.Title ?? "", Type = BaseItemKind.MusicAlbum, MediaType = MediaType.Unknown, Album = al.Title, AlbumArtist = al.Artist?.Name });
@@ -1382,7 +1468,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             Type = BaseItemKind.MusicAlbum,
             MediaType = MediaType.Unknown,
             Tags = new[] { Tags.Stub },
-            ImageTags = StubImageTag(id),
+            ImageTags = new() { [ImageType.Primary] = "online-" + id.ToString("N") },
             ImageBlurHashes = EmptyBlurHashes(),
             PrimaryImageAspectRatio = 1.0,
             ProviderIds = new Dictionary<string, string> { { ProviderIds.DeezerAlbum, al.Id.ToString() } },

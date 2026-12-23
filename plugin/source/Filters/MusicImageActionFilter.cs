@@ -1,17 +1,16 @@
 using System;
 using System.Threading.Tasks;
 using JellyMusicDiscovery.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
+using SkiaSharp;
 
 namespace JellyMusicDiscovery.Filters;
 
 /// <summary>
-/// Short-circuits image requests for stub items. When the client asks for
-/// /Items/{guid}/Images/Primary on a synthetic item, we redirect the response
-/// to the Deezer CDN URL we cached at search time. Real items pass through
-/// untouched to Jellyfin's normal image pipeline.
+/// Mark discovery albums on the cover itself so native clients see the same badge.
 /// </summary>
 public class MusicImageActionFilter : IAsyncActionFilter
 {
@@ -28,6 +27,46 @@ public class MusicImageActionFilter : IAsyncActionFilter
         _discoveryFeed = discoveryFeed;
         _log = log;
     }
+
+    private static readonly HttpClient Covers = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(5),
+        MaxResponseContentBufferSize = 4 * 1024 * 1024
+    };
+
+    private static async Task<IActionResult> OnlineCoverAsync(HttpContext http, Uri url)
+    {
+        try
+        {
+            var bytes = await Covers.GetByteArrayAsync(url, http.RequestAborted);
+            var info = SKBitmap.DecodeBounds(bytes);
+            if (info.Width is > 0 and <= 2000 && info.Height is > 0 and <= 2000)
+            {
+                using var cover = SKBitmap.Decode(bytes);
+                if (cover is not null)
+                {
+                    using var canvas = new SKCanvas(cover);
+                    canvas.Scale(Math.Min(info.Width, info.Height) / 100f);
+                    using var paint = new SKPaint { IsAntialias = true, Color = new SKColor(10, 15, 25, 215) };
+                    canvas.DrawCircle(12, 12, 9, paint);
+                    paint.Color = SKColors.White;
+                    canvas.DrawCircle(8.7f, 13, 2.7f, paint);
+                    canvas.DrawCircle(12, 11.5f, 3.8f, paint);
+                    canvas.DrawCircle(15.7f, 13.4f, 2.3f, paint);
+                    canvas.DrawRect(8.7f, 12.5f, 7, 3.2f, paint);
+                    using var jpeg = cover.Encode(SKEncodedImageFormat.Jpeg, 90);
+                    http.Response.Headers.CacheControl = "private, max-age=86400";
+                    return new FileContentResult(jpeg.ToArray(), "image/jpeg");
+                }
+            }
+        }
+        catch (HttpRequestException) { }
+        catch (TaskCanceledException) when (!http.RequestAborted.IsCancellationRequested) { }
+        return new RedirectResult(url.AbsoluteUri);
+    }
+
+    private static async Task SetOnlineCoverAsync(ActionExecutingContext ctx, Uri url) =>
+        ctx.Result = await OnlineCoverAsync(ctx.HttpContext, url);
 
     public Task OnActionExecutionAsync(ActionExecutingContext ctx, ActionExecutionDelegate next)
     {
@@ -60,6 +99,11 @@ public class MusicImageActionFilter : IAsyncActionFilter
 
             if (!_cache.TryGet(itemId, out var entry) || entry?.PrimaryImageUrl is null)
                 return next();
+
+            if (entry.Kind == "album" && Uri.TryCreate(entry.PrimaryImageUrl, UriKind.Absolute, out var cover)
+                && cover.Scheme == Uri.UriSchemeHttps && cover.IsDefaultPort
+                && cover.Host.EndsWith(".dzcdn.net", StringComparison.OrdinalIgnoreCase))
+                return SetOnlineCoverAsync(ctx, cover);
 
             // Short-circuit with a 302 to the Deezer image. Saves the bandwidth
             // hop through Jellyfin and lets the browser cache directly.
