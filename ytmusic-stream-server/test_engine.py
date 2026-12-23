@@ -89,7 +89,28 @@ class JellyfinLibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hit.found)
 
 
+class ExplodingCatalog:
+    async def get_track(self, deezer_id):
+        raise AssertionError("cached track must not fetch Deezer metadata")
+
+    async def get_album(self, album_id):
+        return None, []
+
+
 class EngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cached_track_resolves_without_metadata_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            path = inbox / "cached.flac"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fLaC-cached")
+            engine = AcquisitionEngine(inbox, root / "state", CountingProvider(), StaticLibrary(), ExplodingCatalog())
+            engine.store.record(Track(artist="Artist", title="Song", deezer_id=42), path)
+            resolved = await engine.resolve(Track(deezer_id=42))
+            self.assertEqual(resolved, path)
+            await engine.close()
+
     async def test_filesystem_provider_acquires_tagged_track_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

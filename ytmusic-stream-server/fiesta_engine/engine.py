@@ -130,10 +130,10 @@ class AcquisitionEngine:
         knows the item but this container cannot see its path, LocalTrackExists
         is raised so callers never re-download an owned recording.
         """
-        track = await self._metadata(track)
         cached = self.store.lookup(track)
         if cached:
             return cached
+        track = await self._metadata(track)
 
         local = await self.library.find(track)
         if local.found:
