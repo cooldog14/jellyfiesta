@@ -380,6 +380,8 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                     var qs = $"artist={Uri.EscapeDataString(aEntry.Artist ?? string.Empty)}&title={Uri.EscapeDataString(aEntry.TrackTitle ?? string.Empty)}";
                     if (aEntry.DeezerTrackId is > 0) qs += $"&deezer_id={aEntry.DeezerTrackId}";
                     if (aEntry.DurationSeconds is > 0) qs += $"&duration={aEntry.DurationSeconds}";
+                    if (aEntry.DeezerAlbumId is > 0) qs += $"&album_id={aEntry.DeezerAlbumId}";
+                    if (!string.IsNullOrEmpty(aEntry.AlbumName)) qs += $"&album={Uri.EscapeDataString(aEntry.AlbumName)}";
                     var upstreamUrl = $"{cfg.YtMusicStreamServerUrl.TrimEnd('/')}/stream?{qs}";
 
                     // Fire-and-forget: nudge Jellyfin's session state so the
@@ -1098,7 +1100,13 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         using var client = _httpFactory.CreateClient();
         try
         {
-            using var response = await client.PostAsync($"{server}/download?deezer_id={entry.DeezerTrackId}", null, ct);
+            var qs = $"deezer_id={entry.DeezerTrackId}";
+            if (!string.IsNullOrEmpty(entry.Artist)) qs += $"&artist={Uri.EscapeDataString(entry.Artist)}";
+            if (!string.IsNullOrEmpty(entry.TrackTitle)) qs += $"&title={Uri.EscapeDataString(entry.TrackTitle)}";
+            if (!string.IsNullOrEmpty(entry.AlbumName)) qs += $"&album={Uri.EscapeDataString(entry.AlbumName)}";
+            if (entry.DeezerAlbumId is > 0) qs += $"&album_id={entry.DeezerAlbumId}";
+            if (entry.DurationSeconds is > 0) qs += $"&duration={entry.DurationSeconds}";
+            using var response = await client.PostAsync($"{server}/download?{qs}", null, ct);
             return response.IsSuccessStatusCode;
         }
         catch (HttpRequestException) { return false; }

@@ -1,0 +1,35 @@
+# JellyFiesta v2: one private acquisition container, no Subsonic dependency.
+# Required environment: JELLYFIN_API_KEY, MUSIC_ROOT, INBOX_HOST, STATE_HOST.
+services:
+  jellyfiesta:
+    build: ./ytmusic-stream-server
+    restart: unless-stopped
+    environment:
+      JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:?Set a Jellyfin API key}
+      JELLYFIN_MUSIC_ROOT: /music
+      JELLYFIN_REMOTE_MUSIC_ROOT: /data/media/music
+      JELLYFIESTA_INBOX: /inbox
+      JELLYFIESTA_STATE: /state
+      ACQUISITION_SOURCE_DIR: /authorized-music
+      ACQUISITION_HOSTS: ${ACQUISITION_HOSTS:-}
+      # Optional future authorized backend: module:factory. Unset = explicit no-op.
+      ACQUISITION_EXTERNAL_PROVIDER: ${ACQUISITION_EXTERNAL_PROVIDER:-}
+      HOME: /tmp
+    volumes:
+      - ${MUSIC_ROOT:?Set the host music library root}:/music:ro
+      - ${INBOX_HOST:?Set the host JellyFiesta inbox}:/inbox
+      - ${STATE_HOST:?Set the host engine state directory}:/state
+      - ${AUTHORIZED_SOURCE_DIR:-./authorized-music}:/authorized-music:ro
+      - ${YOUTUBE_CACHE_HOST:-./youtube-cache}:/tmp/ytmusic-cache
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    networks:
+      - private
+
+networks:
+  private:
+    external: true
+    name: ${MEDIA_NETWORK:-media_default}

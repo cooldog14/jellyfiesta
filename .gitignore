@@ -3,6 +3,9 @@
 bin/
 obj/
 plugin/artifacts/
+authorized-music/
+youtube-cache/
+state/
 __pycache__/
 .venv/
 .pytest_cache/

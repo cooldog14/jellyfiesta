@@ -14,11 +14,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN pip install --no-cache-dir -U --pre yt-dlp
 
 COPY app.py .
+COPY fiesta_engine ./fiesta_engine
 
 EXPOSE 8077
 
-# uvicorn with --workers 2 — small enough for a Pi, big enough to overlap requests.
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8077", "--workers", "2"]
+# One worker keeps the acquisition queue and catalog state deterministic.
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8077", "--workers", "1"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8077/health || exit 1

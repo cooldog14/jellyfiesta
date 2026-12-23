@@ -1,19 +1,77 @@
-# JellyFiesta
+# JellyFiesta v2
 
-Jellyfin 12.4 music discovery plugin, forked from [JellyMusicDiscovery](https://github.com/DrGitStone/JellyMusicDiscovery) under the MIT license. Install **instead of** the original: both intercept the same Jellyfin routes.
+Jellyfin 12.4 music discovery and a Jellyfin-native acquisition engine, forked
+from [JellyMusicDiscovery](https://github.com/DrGitStone/JellyMusicDiscovery)
+under the MIT license. Install **instead of** the original plugin.
 
-Search in Jellyfin for an artist, album or track. Discovery tracks use an existing [Octo-Fiesta v0.11](https://github.com/V1ck3s/octo-fiesta/tree/v0.11) instance with **Permanent** storage and its download directory inside the Navidrome/Jellyfin music library. Deezer FLAC is preferred. A missing track is downloaded when played; future plays use the local file. With Octo-Fiesta `DownloadMode: Album`, playing one missing track fills the rest of that album too. The companion falls back to temporary YouTube Music streaming only when Octo-Fiesta cannot supply audio before streaming starts.
+## v2 shape
 
-## Private deployment
+```text
+Jellyfin + JellyFiesta plugin
+        └─ private JellyFiesta engine (one container)
+                ├─ Jellyfin native library lookup
+                ├─ authorized audio providers
+                ├─ permanent music inbox + catalog/queue
+                └─ temporary YouTube fallback
+```
 
-1. Provide an existing private Docker network with Jellyfin, Navidrome and Octo-Fiesta. Keep this network restricted to trusted services: the companion has no independent authentication and must not be published. Octo-Fiesta must use `StorageMode: Permanent` and a `Library__DownloadPath` that is mounted into the music library so its files are indexed.
-2. In an untracked, mode-0600 `.env`, set `MEDIA_NETWORK`, `SUBSONIC_USERNAME` and `SUBSONIC_PASSWORD`. Use a dedicated Navidrome account with access to the full music library so Octo-Fiesta can recognize owned tracks. `OCTO_URL` and `OCTO_DOWNLOAD_URL` default to `http://octo-fiesta:8080`; override them only if the service name differs. Do not share rendered Compose output.
-3. Run `docker compose up -d --build`. This starts only the private JellyFiesta companion; it reuses the existing Octo-Fiesta downloader instead of running another cache or staging instance.
-4. With .NET 10 SDK, make and zip installed, run `make -C plugin/source package`. Extract `plugin/artifacts/JellyFiesta.zip` into `plugins/JellyFiesta_0.1.0.0` under Jellyfin's configuration directory. Restart Jellyfin. Under Dashboard → Plugins → JellyFiesta, the companion URL defaults to `http://jellyfiesta:8077`.
-5. Optionally set `JELLYFIESTA_DEEZER_PLAYLISTS` **on Jellyfin** to comma-separated public Deezer playlist IDs. The discovery feed refreshes after startup and every six hours. These are shared, read-only snapshots, not two-way synchronization.
+There is no Subsonic, Navidrome, Octo-Fiesta or Feishin dependency in the v2
+stack. Jellyfin remains the library and player; the engine writes only to the
+configured music inbox.
 
-Playback-triggered downloads use Octo-Fiesta's album filling and library registration. Favoriting a discovered Deezer track also asks that same downloader to save it. The YouTube fallback is temporary and is not added to the library. Existing optional Lidarr and slskd integrations are separate from this path.
+## Acquisition providers
 
-## Checks
+Only authorized sources are implemented:
 
-`GET /mdiscover/health` identifies the loaded plugin. Test search and playback on an isolated server before deploying. For isolated companion tests, install `ytmusic-stream-server/requirements.txt` in a virtual environment and run `python -m unittest test_octo` from that directory. Tests use simulated provider responses; they do not validate account access or audio quality.
+- **Filesystem** — `ACQUISITION_SOURCE_DIR` is a mounted collection of
+  authorized audio files matched by artist/title or Deezer ID.
+- **Manifest** — `ACQUISITION_MANIFEST` is a local JSON allowlist of
+  authorized files or HTTPS URLs. URL entries require `ACQUISITION_HOSTS` for
+  the hostname allowlist; redirects and non-HTTPS URLs are rejected.
+- **External hook** — `ACQUISITION_EXTERNAL_PROVIDER=module:factory` loads a
+  future authorized `AudioProvider` implementation. With no implementation,
+  `ExternalProvider` is an explicit no-op. This repository ships **no**
+  decryption or protected-stream downloader.
+
+The public Deezer API is used only for discovery and catalog metadata. When no
+authorized provider matches, streaming falls back temporarily to YouTube Music;
+fallback audio is never published to the library.
+
+## Configuration
+
+Required for the v2 stack:
+
+- `JELLYFIN_API_KEY` and `JELLYFIN_URL` (default `http://jellyfin:8096`) for
+  native local-library resolution.
+- `MUSIC_ROOT`, `INBOX_HOST`, `STATE_HOST` and `MEDIA_NETWORK` for the isolated
+  Compose file; see [compose.v2.yaml](compose.v2.yaml).
+- `AUTHORIZED_SOURCE_DIR` when using the filesystem provider.
+- Optional `ACQUISITION_EXTERNAL_PROVIDER`; see above.
+
+The engine stores its catalog and pending acquisitions atomically under
+`JELLYFIESTA_STATE`, and writes completed audio to
+`JELLYFIESTA_INBOX` under `{artist}/{album}/{track} - {title}.{ext}`. Only
+completed files are published; interruption leaves no partial library file.
+
+## Build
+
+```sh
+make -C plugin/source package
+docker compose -f compose.v2.yaml build
+```
+
+The package output is `plugin/artifacts/JellyFiesta.zip`; extract it into a
+versioned folder under Jellyfin's `plugins` directory and configure the
+companion URL (`http://jellyfiesta:8077`) under Dashboard → Plugins →
+JellyFiesta.
+
+## Tests
+
+```sh
+python -m unittest discover -s tests -p 'test_*.py'
+# or from ytmusic-stream-server:
+python -m unittest test_engine
+```
+
+V2 remains isolated until the native playback, acquisition and migration
+checks pass against a disposable Jellyfin instance.

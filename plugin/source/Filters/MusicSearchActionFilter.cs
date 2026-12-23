@@ -480,6 +480,25 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         return false;
     }
 
+    private async Task<IReadOnlyList<BaseItemDto>> LibraryTracksAsync(HttpContext http, string artist, Guid parentId)
+    {
+        var user = (await _authContext.GetAuthorizationInfo(http.Request)).User;
+        if (user is null) return [];
+        var matches = _libraryManager.GetArtists([artist]);
+        if (!matches.TryGetValue(artist, out var artists) || artists.Length == 0) return [];
+
+        var tracks = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            ParentId = parentId,
+            Recursive = true,
+            IncludeItemTypes = [BaseItemKind.Audio],
+            ArtistIds = artists.Select(a => a.Id).ToArray(),
+            IsVirtualItem = false,
+        }, allowExternalContent: false);
+        var options = new DtoOptions(false);
+        return tracks.Where(t => !t.IsDiscoveryStub()).Select(t => _dto.GetBaseItemDto(t, options, user)).ToArray();
+    }
+
     private async Task<IReadOnlyList<BaseItemDto>> LibraryAlbumsAsync(HttpContext http, string artist, Guid parentId)
     {
         var user = (await _authContext.GetAuthorizationInfo(http.Request)).User;
@@ -943,6 +962,35 @@ public class MusicSearchActionFilter : IAsyncResultFilter
                     AlbumArtist = a.AlbumArtist, Artists = a.Artists, MediaType = MediaType.Unknown,
                     PrimaryImageTag = a.ImageTags?.GetValueOrDefault(ImageType.Primary)
                 })).ToArray();
+                or.Value = new SearchHintResult(merged, merged.Length);
+            }
+        }
+
+        // Jellyfin's native search may not return local Audio items for an
+        // artist-name query; surface owned tracks before online results.
+        if ((types.Count == 0 || types.Contains("Audio") || types.Contains("AudioBook"))
+            && !http.Request.Path.StartsWithSegments("/Artists")
+            && !http.Request.Query.ContainsKey("artistIds") && !http.Request.Query.ContainsKey("albumArtistIds")
+            && (!int.TryParse(http.Request.Query["startIndex"], out var trackStart) || trackStart == 0))
+        {
+            Guid.TryParse(http.Request.Query["parentId"], out var trackParentId);
+            var ownedTracks = await LibraryTracksAsync(http, term.Trim(), trackParentId);
+            if (ownedTracks.Count > 0 && or.Value is QueryResult<BaseItemDto> trackItems)
+            {
+                var ids = trackItems.Items.Select(i => i.Id).ToHashSet();
+                var merged = ownedTracks.Where(t => !ids.Contains(t.Id)).Concat(trackItems.Items).ToArray();
+                trackItems.TotalRecordCount += merged.Length - trackItems.Items.Count;
+                trackItems.Items = merged;
+            }
+            else if (ownedTracks.Count > 0 && or.Value is SearchHintResult trackHints)
+            {
+                var ids = trackHints.SearchHints.Select(h => h.Id).ToHashSet();
+                var merged = ownedTracks.Where(t => !ids.Contains(t.Id)).Select(t => new SearchHint
+                {
+                    Id = t.Id, Name = t.Name, Type = BaseItemKind.Audio, Album = t.Album,
+                    AlbumArtist = t.AlbumArtist, Artists = t.Artists, MediaType = MediaType.Audio,
+                    PrimaryImageTag = t.ImageTags?.GetValueOrDefault(ImageType.Primary)
+                }).Concat(trackHints.SearchHints).ToArray();
                 or.Value = new SearchHintResult(merged, merged.Length);
             }
         }
