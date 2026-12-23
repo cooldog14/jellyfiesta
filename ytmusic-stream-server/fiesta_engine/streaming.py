@@ -2,12 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-import os
 from pathlib import Path
 import re
 
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
+
+for _ext, _type in (
+    (".flac", "audio/flac"),
+    (".mp3", "audio/mpeg"),
+    (".m4a", "audio/mp4"),
+    (".opus", "audio/opus"),
+    (".ogg", "audio/ogg"),
+    (".wav", "audio/wav"),
+    (".aac", "audio/aac"),
+    (".webm", "audio/webm"),
+):
+    mimetypes.add_type(_type, _ext)
 
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
