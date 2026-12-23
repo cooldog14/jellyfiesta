@@ -33,6 +33,8 @@ import yt_dlp
 from fiesta_engine import AcquisitionEngine, AcquisitionUnavailable, LocalTrackExists, Track, file_response
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("ytmusic-stream-server")
 
 app = FastAPI(title="jellyfiesta-engine", version="2.0.0")
