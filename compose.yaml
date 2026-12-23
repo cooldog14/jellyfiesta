@@ -27,6 +27,8 @@ services:
     <<: *octo
     environment:
       <<: *provider
+      # Octo creates a playlists directory here even in cache-only mode.
+      Library__DownloadPath: /tmp/octo-fiesta-cache
       Subsonic__StorageMode: Cache
       Subsonic__CacheDurationHours: 1
   fiesta-stage:
