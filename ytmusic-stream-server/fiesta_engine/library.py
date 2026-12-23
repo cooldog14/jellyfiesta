@@ -28,12 +28,14 @@ class JellyfinLibrary:
         music_root: str | None = None,
         remote_music_root: str = "/data/media/music",
         timeout: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self.music_root = Path(music_root) if music_root else None
         self.remote_music_root = remote_music_root.rstrip("/")
         self.timeout = timeout
+        self.transport = transport
 
     @property
     def configured(self) -> bool:
@@ -46,12 +48,20 @@ class JellyfinLibrary:
         if self.music_root and remote.startswith(self.remote_music_root):
             suffix = remote[len(self.remote_music_root):].lstrip("/")
             path = self.music_root / suffix
-        return path if path.exists() else None
+        return path if path.is_file() else None
 
     async def find(self, track: Track) -> LocalHit:
-        if not self.configured or not (track.title or track.artist):
+        if not self.configured or not track.title:
             return LocalHit(False)
-        term = " ".join(x for x in (track.artist, track.title) if x).strip()
+        # Title-only search finds owned files; search injection can return
+        # pathless online matches that must not look like owned recordings.
+        params_search = {
+            "Recursive": "true",
+            "IncludeItemTypes": "Audio",
+            "SearchTerm": track.title,
+            "Fields": "Path,ProviderIds",
+            "Limit": "100",
+        }
         headers = {
             "Authorization": (
                 'MediaBrowser Client="JellyFiesta", Device="engine", '
@@ -59,16 +69,9 @@ class JellyfinLibrary:
                 f'Token="{self.api_key}"'
             )
         }
-        params = {
-            "Recursive": "true",
-            "IncludeItemTypes": "Audio",
-            "SearchTerm": term,
-            "Fields": "Path,ProviderIds",
-            "Limit": "25",
-        }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(self.base_url + "/Items", params=params, headers=headers)
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+                response = await client.get(self.base_url + "/Items", params=params_search, headers=headers)
                 response.raise_for_status()
                 items = response.json().get("Items", [])
         except (httpx.HTTPError, ValueError) as ex:
@@ -77,6 +80,7 @@ class JellyfinLibrary:
 
         expected_title = normalize(track.title)
         expected_artist = normalize(track.artist)
+        unmapped = False
         for item in items:
             if normalize(item.get("Name")) != expected_title:
                 continue
@@ -85,5 +89,11 @@ class JellyfinLibrary:
                 album_artist = str(item.get("AlbumArtist") or "")
                 if expected_artist not in normalize(artists + " " + album_artist):
                     continue
-            return LocalHit(True, self._local_path(item.get("Path")))
-        return LocalHit(False)
+            remote = item.get("Path")
+            if not remote:
+                continue
+            local = self._local_path(remote)
+            if local:
+                return LocalHit(True, local)
+            unmapped = True
+        return LocalHit(True, None) if unmapped else LocalHit(False)
