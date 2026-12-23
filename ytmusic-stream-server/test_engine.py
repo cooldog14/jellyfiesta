@@ -150,6 +150,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 whole = client.get("/f")
                 self.assertEqual(whole.status_code, 200)
                 self.assertEqual(whole.content, b"0123456789")
+                self.assertEqual(whole.headers["content-type"], "audio/flac")
                 part = client.get("/f", headers={"Range": "bytes=2-5"})
                 self.assertEqual(part.status_code, 206)
                 self.assertEqual(part.content, b"2345")
