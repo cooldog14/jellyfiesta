@@ -15,6 +15,9 @@ services:
       ACQUISITION_HOSTS: ${ACQUISITION_HOSTS:-}
       # Optional future authorized backend: module:factory. Unset = explicit no-op.
       ACQUISITION_EXTERNAL_PROVIDER: ${ACQUISITION_EXTERNAL_PROVIDER:-}
+      # Optional Deezer ARL; unset disables direct Deezer acquisition.
+      DEEZER_ARL: ${DEEZER_ARL:-}
+      DEEZER_QUALITY: ${DEEZER_QUALITY:-FLAC}
       HOME: /tmp
     volumes:
       - ${MUSIC_ROOT:?Set the host music library root}:/music:ro

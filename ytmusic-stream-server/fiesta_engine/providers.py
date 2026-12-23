@@ -42,12 +42,11 @@ class NoopProvider(AudioProvider):
 
 
 class ExternalProvider(AudioProvider):
-    """Explicit extension point for a separately supplied, authorized backend.
+    """Explicit extension point for a separately supplied backend.
 
-    This repository intentionally ships no decryption or protected-stream
-    downloader. A future authorized provider can implement AudioProvider and
-    be selected with ACQUISITION_EXTERNAL_PROVIDER=module:factory. With no
-    implementation configured this provider is an explicit no-op.
+    A provider can implement AudioProvider and be selected with
+    ACQUISITION_EXTERNAL_PROVIDER=module:factory. With no implementation
+    configured this provider is an explicit no-op.
     """
 
     name = "external-no-op"
@@ -199,6 +198,7 @@ def provider_from_env() -> AudioProvider:
     source = os.getenv("ACQUISITION_SOURCE_DIR")
     manifest = os.getenv("ACQUISITION_MANIFEST")
     external_spec = os.getenv("ACQUISITION_EXTERNAL_PROVIDER", "").strip()
+    deezer_arl = os.getenv("DEEZER_ARL", "").strip()
     providers: list[AudioProvider] = []
     if source:
         providers.append(FilesystemProvider(Path(source)))
@@ -207,6 +207,9 @@ def provider_from_env() -> AudioProvider:
         providers.append(ManifestProvider(Path(manifest), hosts))
     if external_spec:
         providers.append(_load_external_provider(external_spec))
+    if deezer_arl:
+        from .deezer import DeezerProvider
+        providers.append(DeezerProvider(deezer_arl, os.getenv("DEEZER_QUALITY", "FLAC")))
     if len(providers) == 1:
         return providers[0]
     if providers:

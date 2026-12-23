@@ -21,21 +21,24 @@ configured music inbox.
 
 ## Acquisition providers
 
-Only authorized sources are implemented:
+Implemented acquisition providers:
 
 - **Filesystem** — `ACQUISITION_SOURCE_DIR` is a mounted collection of
   authorized audio files matched by artist/title or Deezer ID.
 - **Manifest** — `ACQUISITION_MANIFEST` is a local JSON allowlist of
   authorized files or HTTPS URLs. URL entries require `ACQUISITION_HOSTS` for
   the hostname allowlist; redirects and non-HTTPS URLs are rejected.
+- **Deezer** — `DEEZER_ARL` enables direct track acquisition through Deezer's
+  private API and media endpoint, using the same `BF_CBC_STRIPE` Blowfish-CBC
+  chunk decryption as Octo-Fiesta. `DEEZER_QUALITY` selects `FLAC`, `MP3_320`
+  or `MP3_128` (default `FLAC`).
 - **External hook** — `ACQUISITION_EXTERNAL_PROVIDER=module:factory` loads a
   future authorized `AudioProvider` implementation. With no implementation,
-  `ExternalProvider` is an explicit no-op. This repository ships **no**
-  decryption or protected-stream downloader.
+  `ExternalProvider` is an explicit no-op.
 
-The public Deezer API is used only for discovery and catalog metadata. When no
-authorized provider matches, streaming falls back temporarily to YouTube Music;
-fallback audio is never published to the library.
+The public Deezer API is also used for discovery and catalog metadata. When no
+provider matches, streaming falls back temporarily to YouTube Music; fallback
+audio is never published to the library.
 
 ## Configuration
 
@@ -46,6 +49,7 @@ Required for the v2 stack:
 - `MUSIC_ROOT`, `INBOX_HOST`, `STATE_HOST` and `MEDIA_NETWORK` for the isolated
   Compose file; see [compose.v2.yaml](compose.v2.yaml).
 - `AUTHORIZED_SOURCE_DIR` when using the filesystem provider.
+- Optional `DEEZER_ARL` and `DEEZER_QUALITY`; see above.
 - Optional `ACQUISITION_EXTERNAL_PROVIDER`; see above.
 
 The engine stores its catalog and pending acquisitions atomically under
