@@ -1,4 +1,4 @@
-# JellyFiesta v2: one private acquisition container, no Subsonic dependency.
+# JellyFiesta v2: one private acquisition container, no Subsonic or Octo-Fiesta dependency.
 # Required environment: JELLYFIN_API_KEY, MUSIC_ROOT, INBOX_HOST, STATE_HOST.
 services:
   jellyfiesta:
