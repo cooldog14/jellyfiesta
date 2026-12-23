@@ -88,7 +88,6 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         try
         {
             var should = ShouldInject(ctx, out var term);
-            _log.LogInformation("[mdiscover-search] result fire: {Path}{Query} should={Should} term={Term}", ctx.HttpContext.Request.Path, ctx.HttpContext.Request.QueryString, should, term);
             if (should)
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.HttpContext.RequestAborted);
@@ -225,8 +224,6 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             _log.LogWarning(ex, "[mdiscover-search] recently-played: auth lookup failed");
             return;
         }
-        _log.LogInformation("[mdiscover-search] recently-played: matched query, user={User} path={Path}{Query}",
-            userId, ctx.HttpContext.Request.Path, ctx.HttpContext.Request.QueryString);
 
         var includeTypes = ExtractIncludeItemTypes(ctx.HttpContext);
         bool wantAudio = includeTypes.Count == 0 || includeTypes.Contains("Audio");

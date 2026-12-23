@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
@@ -26,7 +25,6 @@ public class DiscoveryManager
     private static readonly Guid StubNamespace = Guid.Parse("0e9a3c11-2b6a-4f5e-9a3a-77c2b8c9d111");
 
     private readonly ILibraryManager _library;
-    private readonly IItemRepository _items;
     private readonly MusicBrainzClient _mb;
     private readonly DeezerClient _deezer;
     private readonly CoverArtArchiveClient _caa;
@@ -36,14 +34,12 @@ public class DiscoveryManager
 
     public DiscoveryManager(
         ILibraryManager library,
-        IItemRepository items,
         MusicBrainzClient mb,
         DeezerClient deezer,
         CoverArtArchiveClient caa,
         ILogger<DiscoveryManager> log)
     {
         _library = library;
-        _items = items;
         _mb = mb;
         _deezer = deezer;
         _caa = caa;
@@ -69,22 +65,8 @@ public class DiscoveryManager
         return folder;
     }
 
-    /// <summary>
-    /// Wraps ILibraryManager.CreateItem with logging + a fallback to SaveItems
-    /// when no parent is available (so we still get DB rows in degraded mode).
-    /// </summary>
-    private void RegisterStub(BaseItem item, BaseItem? parent, CancellationToken ct)
-    {
-        if (parent is not null)
-        {
-            try { _library.CreateItem(item, parent); return; }
-            catch (Exception ex)
-            {
-                _log.LogWarning(ex, "CreateItem failed for {Name}; falling back to SaveItems", item.Name);
-            }
-        }
-        _items.SaveItems(new[] { item }, ct);
-    }
+    private void RegisterStub(BaseItem item, BaseItem? parent, CancellationToken ct) =>
+        _library.CreateItems([item], parent, ct);
 
     // -----------------------------------------------------------------
     // Deterministic Guid derivation: same MBID → same Jellyfin item id, so

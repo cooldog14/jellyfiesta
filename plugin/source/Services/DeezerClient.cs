@@ -84,8 +84,14 @@ public class DeezerClient
     /// playlist by id). Used to expand chart-album lists into track listings
     /// for our synthetic discovery playlists.
     /// </summary>
+    public Task<DzPlaylist?> GetPlaylistAsync(long playlistId, CancellationToken ct) =>
+        FetchOneAsync<DzPlaylist>($"playlist/{playlistId}", $"playlist:{playlistId}", ct);
+
     public Task<DzAlbumTracks?> GetPlaylistTracksAsync(long playlistId, int limit, CancellationToken ct) =>
-        FetchOneAsync<DzAlbumTracks>($"playlist/{playlistId}/tracks?limit={limit}", $"playlist:{playlistId}:tracks:{limit}", ct);
+        GetPlaylistTracksAsync(playlistId, 0, limit, ct);
+
+    public Task<DzAlbumTracks?> GetPlaylistTracksAsync(long playlistId, int index, int limit, CancellationToken ct) =>
+        FetchOneAsync<DzAlbumTracks>($"playlist/{playlistId}/tracks?index={index}&limit={limit}", $"playlist:{playlistId}:tracks:{index}:{limit}", ct);
 
     private async Task<DzSearchResult<T>> SearchAsync<T>(string entity, string query, int limit, CancellationToken ct) where T : class
     {
@@ -189,6 +195,16 @@ public class DeezerClient
         public DzAlbum? Album { get; set; }
         [JsonPropertyName("track_position")] public int? TrackPosition { get; set; }
         [JsonPropertyName("disk_number")] public int? DiskNumber { get; set; }
+    }
+
+    public class DzPlaylist
+    {
+        public long Id { get; set; }
+        public string? Title { get; set; }
+        public string? Description { get; set; }
+        [JsonPropertyName("picture_big")] public string? PictureBig { get; set; }
+        [JsonPropertyName("picture_xl")] public string? PictureXl { get; set; }
+        [JsonPropertyName("nb_tracks")] public int TrackCount { get; set; }
     }
 
     public class DzAlbumTracks

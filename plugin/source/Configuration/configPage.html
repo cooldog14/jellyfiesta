@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <title>Music Discovery</title>
+  <title>JellyFiesta</title>
 </head>
 <body>
 <div id="MusicDiscoveryConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
@@ -9,8 +9,8 @@
     <div class="content-primary">
       <form id="MusicDiscoveryConfigForm">
 
-        <h2>Music Discovery</h2>
-        <p>Inject MusicBrainz search results into Jellyfin's music library. Album requests route to Lidarr; track requests stream on demand from slskd.</p>
+        <h2>JellyFiesta</h2>
+        <p>Search beyond your library. Play through Octo-Fiesta with YouTube Music fallback.</p>
 
         <div class="checkboxContainer">
           <label>
@@ -78,11 +78,11 @@
           </label>
         </div>
 
-        <h3>YT Music stream server (instant playback)</h3>
+        <h3>JellyFiesta companion</h3>
         <div class="inputContainer">
           <label class="inputLabel" for="YtMusicStreamServerUrl">Base URL</label>
           <input is="emby-input" type="text" id="YtMusicStreamServerUrl" placeholder="http://&lt;host&gt;:8077" />
-          <div class="fieldDescription">Companion service that resolves track names to YouTube Music audio URLs via yt-dlp. When set, clicking play on a discovery track redirects to this server which 302s to a direct CDN audio URL — instant playback. Leave blank to fall back to slskd (slow).</div>
+          <div class="fieldDescription">Private server URL for playback and staging Deezer favorites. Keep the companion off public networks.</div>
         </div>
 
         <h3>slskd (single-track downloads, fallback)</h3>
@@ -126,7 +126,7 @@
 
 <script type="text/javascript">
 (function () {
-  const PluginId = '7b3a1c84-9a2f-4d66-8c12-5f9a8d7e6b40';
+  const PluginId = '56d74858-664e-4411-a27c-4ed1f6463542';
 
   const fields = [
     'EnableSearchInjection','MusicLibraryRoot','DiscoveryDownloadSubdir',

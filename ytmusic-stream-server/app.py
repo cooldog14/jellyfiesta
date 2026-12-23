@@ -364,27 +364,122 @@ async def _proxy_audio(audio_url: str, request: Request):
     return FileResponse(cache_file, media_type="audio/mpeg", filename=os.path.basename(cache_file))
 
 
+def _octo_credentials() -> dict:
+    username, password = os.getenv("SUBSONIC_USERNAME"), os.getenv("SUBSONIC_PASSWORD")
+    if not username or not password:
+        raise HTTPException(status_code=503, detail="Octo-Fiesta credentials are not configured.")
+    return {"u": username, "p": password, "v": "1.16.1", "c": "JellyFiesta", "f": "json"}
+
+
+def _octo_id(deezer_id: int) -> str:
+    return f"ext-deezer-song-{deezer_id}"
+
+
+async def _octo_search(artist: str, title: str, duration: Optional[int]) -> Optional[int]:
+    url = os.getenv("OCTO_URL")
+    if not url:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                url.rstrip("/") + "/rest/search3",
+                data={**_octo_credentials(), "query": f"{artist} {title}".strip(),
+                        "artistCount": 0, "albumCount": 0, "songCount": 30},
+            )
+            response.raise_for_status()
+            songs = response.json().get("subsonic-response", {}).get("searchResult3", {}).get("song", [])
+    except (httpx.HTTPError, HTTPException, ValueError) as ex:
+        log.info("Octo-Fiesta search unavailable: %s", type(ex).__name__)
+        return None
+
+    def norm(value: str) -> str:
+        return " ".join((value or "").casefold().split())
+
+    expected_title, expected_artist = norm(title), norm(artist)
+    for song in songs:
+        sid = str(song.get("id", ""))
+        prefix = "ext-deezer-song-"
+        if not sid.startswith(prefix) or not sid[len(prefix):].isdigit():
+            continue
+        if norm(song.get("title", "")) != expected_title:
+            continue
+        artist_name = norm(song.get("artist", ""))
+        if not expected_artist or artist_name != expected_artist:
+            continue
+        found_duration = song.get("duration")
+        if duration and found_duration and abs(int(found_duration) - duration) > max(5, duration * 0.05):
+            continue
+        return int(sid[len(prefix):])
+    return None
+
+
+async def _octo_response(request: Optional[Request], deezer_id: int, endpoint: str):
+    url = os.getenv(endpoint)
+    if not url:
+        raise HTTPException(status_code=503, detail="Octo-Fiesta endpoint is not configured.")
+    data = {**_octo_credentials(), "id": _octo_id(deezer_id)}
+    client = httpx.AsyncClient(timeout=httpx.Timeout(45, connect=5))
+    try:
+        # v0.11 only resolves external IDs on /stream. Storage mode controls retention.
+        upstream = await client.send(client.build_request(
+            "POST", url.rstrip("/") + "/rest/stream", data=data,
+            headers={"Range": request.headers["range"]} if request and "range" in request.headers else {},
+        ), stream=True)
+    except httpx.HTTPError as ex:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail="Octo-Fiesta is unavailable.") from ex
+
+    if request and upstream.status_code == 416:
+        await upstream.aclose()
+        await client.aclose()
+        return Response(status_code=416, headers={"content-range": upstream.headers.get("content-range", "bytes */*")})
+    if upstream.status_code not in (200, 206) or not upstream.headers.get("content-type", "").startswith("audio/"):
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail="Octo-Fiesta did not return audio.")
+
+    headers = {h: upstream.headers[h] for h in ("content-type", "content-length", "content-range", "accept-ranges") if h in upstream.headers}
+    if request and request.method == "HEAD":
+        await upstream.aclose()
+        await client.aclose()
+        return Response(status_code=upstream.status_code, headers=headers)
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+    return StreamingResponse(body(), status_code=upstream.status_code, headers=headers)
+
+
 @app.api_route("/stream", methods=["GET", "HEAD"])
-async def stream(request: Request, artist: str = Query(""), title: str = Query(...)):
-    match = best_match(artist, title)
+async def stream(request: Request, artist: str = Query(""), title: str = Query(...),
+                 deezer_id: Optional[int] = Query(None, gt=0),
+                 duration: Optional[int] = Query(None, gt=0)):
+    if deezer_id is None:
+        deezer_id = await _octo_search(artist, title, duration)
+    if deezer_id is not None:
+        try:
+            return await _octo_response(request, deezer_id, "OCTO_URL")
+        except HTTPException:
+            pass
+    match = await asyncio.to_thread(best_match, artist, title)
     if not match or not match.get("videoId"):
         raise HTTPException(status_code=404, detail="No YT Music match.")
-    if request.method == "HEAD":
-        # Quick HEAD on upstream so client gets content-type / content-length.
-        audio_url = get_audio_url(match["videoId"])
-        if not audio_url:
-            raise HTTPException(status_code=502, detail="yt-dlp could not resolve audio URL.")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            upstream = await client.head(audio_url, headers={"User-Agent": "Mozilla/5.0"})
-        out = {}
-        for h in ("content-type", "content-length", "accept-ranges"):
-            v = upstream.headers.get(h)
-            if v: out[h] = v
-        if "accept-ranges" not in out:
-            out["accept-ranges"] = "bytes"
-        return Response(status_code=200, headers=out)
-
     return await _proxy_audio_with_retry(match["videoId"], request)
+
+
+@app.post("/download")
+async def download(deezer_id: int = Query(..., gt=0)):
+    try:
+        response = await _octo_response(None, deezer_id, "OCTO_DOWNLOAD_URL")
+        async for _ in response.body_iterator:
+            pass
+    except (HTTPException, httpx.HTTPError) as ex:
+        raise HTTPException(status_code=502, detail="Octo-Fiesta download failed.") from ex
+    return {"ok": True, "deezer_id": deezer_id}
 
 
 @app.api_route("/stream/by-video/{video_id}", methods=["GET", "HEAD"])

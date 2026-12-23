@@ -69,8 +69,7 @@ public class LibraryRegistrar
                 // actually persists it to the playlist's LinkedChildren.
                 IsVirtualItem = false,
                 // Synthetic path that won't collide with real library files;
-                // /mdiscover/ is our prefix, .mp3 matches the format we serve.
-                Path = $"/mdiscover/{id:N}.mp3",
+                Path = $"/mdiscover/{id:N}",
             };
             _lib.RegisterItem(audio);
             _registered[id] = fingerprint;

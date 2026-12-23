@@ -51,8 +51,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool LidarrAddMonitored { get; set; } = true;
     public bool LidarrSearchOnAdd { get; set; } = true;
 
-    // ytmusic-stream-server (instant playback via YouTube Music)
-    public string YtMusicStreamServerUrl { get; set; } = string.Empty;
+    public string YtMusicStreamServerUrl { get; set; } = "http://jellyfiesta:8077";
 
     // slskd (still here for fallback / future)
     public string SlskdBaseUrl { get; set; } = "http://localhost:5030";

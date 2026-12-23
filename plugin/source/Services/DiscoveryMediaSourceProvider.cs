@@ -11,7 +11,7 @@ using MediaBrowser.Model.MediaInfo;
 namespace JellyMusicDiscovery.Services;
 
 /// <summary>
-/// Returns a MediaSource pointing at the plugin's /mdiscover/stream endpoint
+/// Returns a MediaSource pointing at Jellyfin's authenticated audio endpoint
 /// for stub Audio items. This is the hook Jellyfin calls during PlaybackInfo
 /// resolution, so the response works the same for the web UI and any
 /// third-party client speaking the standard API.
@@ -30,11 +30,10 @@ public class DiscoveryMediaSourceProvider : IMediaSourceProvider
             var src = new MediaSourceInfo
             {
                 Id = item.Id.ToString("N"),
-                Path = $"/mdiscover/stream?id={item.Id:N}",
+                Path = $"/Audio/{item.Id:N}/stream",
                 Protocol = MediaProtocol.Http,
                 IsRemote = true,
                 Name = item.Name,
-                Container = "mp3",
                 SupportsTranscoding = false,
                 SupportsDirectStream = true,
                 SupportsDirectPlay = true,

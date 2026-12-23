@@ -1,0 +1,45 @@
+x-octo: &octo
+  image: ghcr.io/v1ck3s/octo-fiesta:v0.11
+  user: "1000:1000"
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+x-provider: &provider
+  ASPNETCORE_URLS: http://+:8080
+  Subsonic__Url: ${NAVIDROME_URL:-http://navidrome:4533}
+  Subsonic__MusicService: Deezer
+  Subsonic__DownloadMode: Track
+  Subsonic__DisableLibraryScan: "true"
+  Deezer__Arl: ${DEEZER_ARL:?Set DEEZER_ARL}
+  Deezer__Quality: flac
+
+services:
+  jellyfiesta:
+    build: ./ytmusic-stream-server
+    restart: unless-stopped
+    environment:
+      OCTO_URL: http://fiesta-cache:8080
+      OCTO_DOWNLOAD_URL: http://fiesta-stage:8080
+      SUBSONIC_USERNAME: ${SUBSONIC_USERNAME:?Use a dedicated Navidrome account}
+      SUBSONIC_PASSWORD: ${SUBSONIC_PASSWORD:?Set SUBSONIC_PASSWORD}
+  fiesta-cache:
+    <<: *octo
+    environment:
+      <<: *provider
+      Subsonic__StorageMode: Cache
+      Subsonic__CacheDurationHours: 1
+  fiesta-stage:
+    <<: *octo
+    environment:
+      <<: *provider
+      Subsonic__StorageMode: Permanent
+      Library__DownloadPath: /app/downloads
+      Subsonic__FolderTemplate: "{artist}/({year}) {album}/{track} - {title}"
+    volumes:
+      - ${STAGING_PATH:?Set a writable staging directory, not the library}:/app/downloads
+
+networks:
+  default:
+    external: true
+    name: ${MEDIA_NETWORK:?Existing private Jellyfin and Navidrome network}
