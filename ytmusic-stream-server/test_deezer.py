@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from fiesta_engine.catalog import DeezerCatalog
 from fiesta_engine.deezer import DeezerProvider, DeezerStripeDecryptor
 from fiesta_engine.models import Track
 from fiesta_engine.providers import provider_from_env
@@ -55,6 +56,24 @@ class DeezerStripeDecryptorTests(unittest.TestCase):
         plain = bytes(range(256)) * 32
         encrypted = encrypt_like_cdn(plain, "3135556")
         self.assertNotEqual(decrypt_in_pieces(encrypted, "1", [81920]), plain)
+
+
+class DeezerCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_album_tracks_get_positions_when_deezer_omits_them(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "id": 1,
+                "title": "Album",
+                "artist": {"name": "Artist"},
+                "tracks": {"data": [
+                    {"id": 10, "title": "First", "artist": {"name": "Artist"}},
+                    {"id": 11, "title": "Second", "artist": {"name": "Artist"}, "track_position": 7},
+                ]},
+            })
+
+        catalog = DeezerCatalog(transport=httpx.MockTransport(handler))
+        _, tracks = await catalog.get_album(1)
+        self.assertEqual([t.track_number for t in tracks], [1, 7])
 
 
 class DeezerProviderTests(unittest.IsolatedAsyncioTestCase):

@@ -13,13 +13,19 @@ log = logging.getLogger("jellyfiesta.catalog")
 class DeezerCatalog:
     """Read-only metadata client. It does not obtain protected audio streams."""
 
-    def __init__(self, base_url: str | None = None, timeout: float = 10.0):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        timeout: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         self.base_url = (base_url or "https://api.deezer.com").rstrip("/")
         self.timeout = timeout
+        self.transport = transport
 
     async def _get(self, path: str) -> dict[str, Any] | None:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.get(self.base_url + path)
                 response.raise_for_status()
                 payload = response.json()
@@ -57,5 +63,12 @@ class DeezerCatalog:
         payload = await self._get(f"/album/{int(album_id)}")
         if not payload:
             return None, []
-        tracks = [self._track(item, payload) for item in (payload.get("tracks") or {}).get("data", []) if item.get("id")]
+        tracks = []
+        for position, item in enumerate((payload.get("tracks") or {}).get("data", []), 1):
+            if not item.get("id"):
+                continue
+            track = self._track(item, payload)
+            if track.track_number is None:
+                track.track_number = position
+            tracks.append(track)
         return payload, tracks
