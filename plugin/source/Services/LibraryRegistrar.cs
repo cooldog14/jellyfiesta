@@ -73,7 +73,7 @@ public class LibraryRegistrar
             };
             _lib.RegisterItem(audio);
             _registered[id] = fingerprint;
-            _log.LogInformation("[mdiscover] {Verb} synthetic Audio for stub {Id}: {Title} — {Artist}",
+            _log.LogDebug("[mdiscover] {Verb} synthetic Audio for stub {Id}: {Title} — {Artist}",
                 prev is null ? "registered" : "updated",
                 id, audio.Name, entry.Artist ?? "(unknown artist)");
             return true;
@@ -125,7 +125,7 @@ public class LibraryRegistrar
             };
             _lib.RegisterItem(mv);
             _registered[id] = fingerprint;
-            _log.LogInformation("[mdiscover] {Verb} synthetic MusicVideo for stub {Id}: {Title} — {Artist}",
+            _log.LogDebug("[mdiscover] {Verb} synthetic MusicVideo for stub {Id}: {Title} — {Artist}",
                 prev is null ? "registered" : "updated",
                 id, mv.Name, entry.Artist ?? "(unknown artist)");
             return true;
