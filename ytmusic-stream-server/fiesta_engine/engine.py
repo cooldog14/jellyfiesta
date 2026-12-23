@@ -52,6 +52,7 @@ class AcquisitionEngine:
         self._queue_file = self.state / "queue.json"
         self._pending: dict[str, Track] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._prepared: dict[str, tuple[float, Track, Path | None]] = {}
         self._load_queue()
 
     @classmethod
@@ -123,6 +124,25 @@ class AcquisitionEngine:
                 )
         return track
 
+    async def prepare(self, track: Track) -> None:
+        """Warm the next lookup, never acquire or publish a speculative play."""
+        key = track.key
+        path = self.store.lookup(track)
+        if not path:
+            track = await self._metadata(track)
+            hit = await self.library.find(track)
+            path = hit.path
+        if path:
+            await asyncio.to_thread(self._warm_file, path)
+        if len(self._prepared) >= 64:
+            self._prepared.pop(next(iter(self._prepared)))
+        self._prepared[key] = (asyncio.get_running_loop().time() + 120, track, path)
+
+    @staticmethod
+    def _warm_file(path: Path) -> None:
+        with path.open("rb") as audio:
+            audio.read(128 * 1024)
+
     async def resolve(self, track: Track) -> Path:
         """Return an owned file, or acquire from an authorized provider.
 
@@ -133,8 +153,15 @@ class AcquisitionEngine:
         cached = self.store.lookup(track)
         if cached:
             return cached
-        track = await self._metadata(track)
+        prepared = self._prepared.pop(track.key, None)
+        if prepared and prepared[0] > asyncio.get_running_loop().time():
+            _, track, path = prepared
+            if path and path.is_file():
+                return path
+        else:
+            track = await self._metadata(track)
 
+        # Recheck missing files: a scan or import may have completed since preparation.
         local = await self.library.find(track)
         if local.found:
             if local.path and local.path.is_file():

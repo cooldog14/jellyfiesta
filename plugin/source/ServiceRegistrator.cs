@@ -34,6 +34,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<DiscoveryPlaylistFeed>();
         services.AddSingleton<DiscoveryManager>();
         services.AddSingleton<DiscoveryItemCache>();
+        services.AddSingleton<QueuePrefetcher>();
         services.AddSingleton<IMediaSourceProvider, DiscoveryMediaSourceProvider>();
 
         services.Configure<MvcOptions>(opts =>

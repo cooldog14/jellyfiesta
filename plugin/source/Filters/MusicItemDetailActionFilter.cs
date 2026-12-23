@@ -9,6 +9,7 @@ using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Querying;
+using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -43,6 +44,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
     private readonly MediaBrowser.Controller.Library.ILibraryManager _libraryManager;
     private readonly MediaBrowser.Controller.Session.ISessionManager _sessionManager;
     private readonly MediaBrowser.Controller.Net.IAuthorizationContext _authContext;
+    private readonly QueuePrefetcher _queuePrefetcher;
     private readonly ILogger<MusicItemDetailActionFilter> _log;
     // Per-session state for delayed-nudge logic. Finer aggressively prefetches
     // upcoming audio while the current track is still playing — if we fire
@@ -76,6 +78,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         MediaBrowser.Controller.Library.ILibraryManager libraryManager,
         MediaBrowser.Controller.Session.ISessionManager sessionManager,
         MediaBrowser.Controller.Net.IAuthorizationContext authContext,
+        QueuePrefetcher queuePrefetcher,
         ILogger<MusicItemDetailActionFilter> log)
     {
         _cache = cache;
@@ -92,6 +95,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         _libraryManager = libraryManager;
         _sessionManager = sessionManager;
         _authContext = authContext;
+        _queuePrefetcher = queuePrefetcher;
         _log = log;
     }
 
@@ -183,11 +187,21 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             // shows the previous track's title and artwork even though the audio
             // moved on. Intercept and return 204 No Content so the client gets
             // a clean success.
+            if (IsSessionsPlayingRoute(ctx))
+            {
+                var progress = ctx.ActionArguments.Values.OfType<PlaybackProgressInfo>().FirstOrDefault();
+                var stopped = ctx.ActionArguments.Values.OfType<PlaybackStopInfo>().FirstOrDefault();
+                if (progress != null || stopped != null)
+                {
+                    var auth = await _authContext.GetAuthorizationInfo(ctx.HttpContext.Request).ConfigureAwait(false);
+                    if (auth?.User is { } viewer)
+                        _queuePrefetcher.Observe(viewer, auth.DeviceId, progress, stopped?.ItemId ?? Guid.Empty);
+                }
+            }
+
             if (IsSessionsPlayingRoute(ctx) && TryExtractSessionItemId(ctx, out var sesId)
                 && _cache.TryGet(sesId, out var sesEntry) && sesEntry is { Kind: "track" })
             {
-                _log.LogInformation("[mdiscover] Sessions/Playing intercepted for stub track {Id} ({Path})",
-                    sesId, ctx.HttpContext.Request.Path);
                 ctx.Result = new NoContentResult();
                 return;
             }
@@ -377,12 +391,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                         return;
                     }
 
-                    var qs = $"artist={Uri.EscapeDataString(aEntry.Artist ?? string.Empty)}&title={Uri.EscapeDataString(aEntry.TrackTitle ?? string.Empty)}";
-                    if (aEntry.DeezerTrackId is > 0) qs += $"&deezer_id={aEntry.DeezerTrackId}";
-                    if (aEntry.DurationSeconds is > 0) qs += $"&duration={aEntry.DurationSeconds}";
-                    if (aEntry.DeezerAlbumId is > 0) qs += $"&album_id={aEntry.DeezerAlbumId}";
-                    if (!string.IsNullOrEmpty(aEntry.AlbumName)) qs += $"&album={Uri.EscapeDataString(aEntry.AlbumName)}";
-                    var upstreamUrl = $"{cfg.YtMusicStreamServerUrl.TrimEnd('/')}/stream?{qs}";
+                    var upstreamUrl = $"{cfg.YtMusicStreamServerUrl.TrimEnd('/')}/stream?{QueuePrefetcher.TrackQuery(aEntry)}";
 
                     // Fire-and-forget: nudge Jellyfin's session state so the
                     // client's now-playing UI updates on auto-advance. Without

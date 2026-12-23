@@ -401,6 +401,14 @@ def _track_from_query(artist: str, title: str, deezer_id: Optional[int], duratio
     )
 
 
+@app.post("/prepare", status_code=204)
+async def prepare(artist: str = Query(""), title: str = Query(...),
+                  deezer_id: Optional[int] = Query(None, gt=0),
+                  duration: Optional[int] = Query(None, gt=0),
+                  album: str = Query(""), album_id: Optional[int] = Query(None, gt=0)):
+    await engine().prepare(_track_from_query(artist, title, deezer_id, duration, album, album_id))
+
+
 @app.api_route("/stream", methods=["GET", "HEAD"])
 async def stream(request: Request, artist: str = Query(""), title: str = Query(...),
                  deezer_id: Optional[int] = Query(None, gt=0),

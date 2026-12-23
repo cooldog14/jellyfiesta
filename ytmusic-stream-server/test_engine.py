@@ -98,6 +98,25 @@ class ExplodingCatalog:
 
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preparation_does_not_acquire_or_hide_a_new_local_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = CountingProvider()
+            library = StaticLibrary()
+            track = Track(deezer_id=42)
+            meta = Track(deezer_id=42, title="Song", artist="Artist", album="Album")
+            engine = AcquisitionEngine(root / "inbox", root / "state", provider, library, FakeCatalog({42: meta}))
+            await engine.prepare(track)
+            self.assertEqual(provider.calls, 0)
+            self.assertFalse(engine.store.snapshot())
+            owned = root / "song.flac"
+            owned.write_bytes(b"fLaC-local")
+            library.hit = LocalHit(True, owned)
+            engine.catalog = ExplodingCatalog()
+            self.assertEqual(await engine.resolve(track), owned)
+            self.assertEqual(provider.calls, 0)
+            await engine.close()
+
     async def test_cached_track_resolves_without_metadata_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
