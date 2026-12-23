@@ -154,7 +154,7 @@ class AcquisitionEngine:
                     try:
                         audio = await self.provider.fetch(track, work)
                         if not audio or not audio.path.is_file() or audio.path.stat().st_size == 0:
-                            raise AcquisitionUnavailable("No authorized audio provider is configured or matched this track.")
+                            raise AcquisitionUnavailable("No audio provider is configured or matched this track.")
                         destination = self.store.destination(track, audio.extension)
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         if destination.exists():
