@@ -26,7 +26,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override Guid Id => Guid.Parse("56d74858-664e-4411-a27c-4ed1f6463542");
 
     public override string Description =>
-        "Discover music and play through Octo-Fiesta with YouTube Music fallback.";
+        "Discover music, acquire authorized audio locally and fall back to YouTube Music.";
 
     public IEnumerable<PluginPageInfo> GetPages()
     {

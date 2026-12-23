@@ -121,7 +121,7 @@ public class DiscoveryController : ControllerBase
     {
         ok = true,
         plugin = Plugin.Instance?.Name,
-        version = "0.1.0",
+        version = "0.2.0",
         searchSource = Plugin.Instance?.Configuration?.SearchSource,
     });
 }

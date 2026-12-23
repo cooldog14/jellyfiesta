@@ -1,0 +1,160 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+import app
+from fiesta_engine.engine import AcquisitionEngine, AcquisitionUnavailable, LocalTrackExists
+from fiesta_engine.library import JellyfinLibrary, LocalHit
+from fiesta_engine.models import Track
+from fiesta_engine.providers import AudioFile, AudioProvider, ExternalProvider, FilesystemProvider, ManifestProvider, provider_from_env
+from fiesta_engine.streaming import file_response
+
+
+class CountingProvider(AudioProvider):
+    name = "counting"
+
+    def __init__(self, data: bytes = b"fLaC-test"):
+        self.calls = 0
+        self.data = data
+
+    async def fetch(self, track: Track, workdir: Path) -> AudioFile | None:
+        self.calls += 1
+        path = workdir / "track.flac"
+        path.write_bytes(self.data)
+        return AudioFile(path, ".flac", self.name)
+
+
+class StaticLibrary:
+    configured = True
+
+    def __init__(self, hit: LocalHit | None = None):
+        self.hit = hit or LocalHit(False)
+
+    async def find(self, track: Track) -> LocalHit:
+        return self.hit
+
+
+class FakeCatalog:
+    def __init__(self, tracks=None):
+        self.tracks = tracks or {}
+        self.albums = {}
+
+    async def get_track(self, deezer_id):
+        return self.tracks.get(deezer_id)
+
+    async def get_album(self, album_id):
+        return None, self.albums.get(album_id, [])
+
+
+class EngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_filesystem_provider_acquires_tagged_track_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (source / "Artist - Song.flac").write_bytes(b"fLaC-owned")
+            provider = FilesystemProvider(source)
+            engine = AcquisitionEngine(root / "inbox", root / "state", provider, StaticLibrary(), FakeCatalog())
+            track = Track(artist="Artist", title="Song", album="Album", deezer_id=42)
+            path = await engine.resolve(track)
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.read_bytes(), b"fLaC-owned")
+            self.assertEqual(path.parent.name, "Album")
+            self.assertIn(path, list((root / "inbox").rglob("*")))
+            again = await engine.resolve(track)
+            self.assertEqual(path, again)
+            self.assertEqual(engine.store.snapshot()[track.key]["deezer_id"], 42)
+            await engine.close()
+
+    async def test_local_hit_is_not_downloaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local = root / "owned.flac"
+            local.write_bytes(b"local")
+            provider = CountingProvider()
+            engine = AcquisitionEngine(root / "inbox", root / "state", provider,
+                                       StaticLibrary(LocalHit(True, local)), FakeCatalog())
+            path = await engine.resolve(Track(artist="A", title="T", deezer_id=1))
+            self.assertEqual(path, local)
+            self.assertEqual(provider.calls, 0)
+            with self.assertRaises(LocalTrackExists):
+                engine2 = AcquisitionEngine(root / "inbox2", root / "state2", provider,
+                                            StaticLibrary(LocalHit(True, None)), FakeCatalog())
+                await engine2.resolve(Track(artist="A", title="T", deezer_id=2))
+            await engine.close()
+            await engine2.close()
+
+    async def test_no_provider_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(b""),
+                                       StaticLibrary(), FakeCatalog())
+            with self.assertRaises(AcquisitionUnavailable):
+                await engine.resolve(Track(artist="A", title="T", deezer_id=3))
+            await engine.close()
+
+    async def test_range_and_head_file_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.flac"
+            path.write_bytes(b"0123456789")
+            build2 = FastAPI()
+
+            @build2.api_route("/f", methods=["GET", "HEAD"])
+            async def get_f(request: Request):
+                return await file_response(request, path)
+
+            with TestClient(build2) as client:
+                whole = client.get("/f")
+                self.assertEqual(whole.status_code, 200)
+                self.assertEqual(whole.content, b"0123456789")
+                part = client.get("/f", headers={"Range": "bytes=2-5"})
+                self.assertEqual(part.status_code, 206)
+                self.assertEqual(part.content, b"2345")
+                self.assertEqual(part.headers["content-range"], "bytes 2-5/10")
+                self.assertEqual(client.head("/f").status_code, 200)
+                self.assertEqual(client.get("/f", headers={"Range": "bytes=99-100"}).status_code, 416)
+
+    async def test_external_provider_is_explicit_noop_without_backend(self):
+        provider = ExternalProvider()
+        self.assertEqual(provider.name, "external-no-op")
+        self.assertIsNone(await provider.fetch(Track(artist="A", title="T"), Path("/tmp")))
+        with patch.dict("os.environ", {"ACQUISITION_EXTERNAL_PROVIDER": "missing_module:factory"}, clear=True):
+            self.assertEqual(provider_from_env().name, "external-no-op")
+
+    async def test_manifest_rejects_unapproved_http_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text('{"deezer:1": {"url": "http://example.com/a.flac"}}')
+            provider = ManifestProvider(manifest, {"allowed.example"})
+            self.assertIsNone(await provider.fetch(Track(deezer_id=1), Path(tmp)))
+
+    async def test_app_stream_uses_engine_and_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (source / "Artist - Song.flac").write_bytes(b"fLaC")
+            engine = AcquisitionEngine(root / "inbox", root / "state", FilesystemProvider(source),
+                                       StaticLibrary(), FakeCatalog())
+            old = app._engine
+            app._engine = engine
+            try:
+                with TestClient(app.app) as client:
+                    response = client.get('/stream', params={'artist': 'Artist', 'title': 'Song', 'deezer_id': 42})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.content.startswith(b'fLaC'))
+                    downloaded = client.post('/download', params={'deezer_id': 42, 'artist': 'Artist', 'title': 'Song'})
+                    self.assertEqual(downloaded.status_code, 200)
+                    self.assertTrue(downloaded.json()['ok'])
+            finally:
+                app._engine = old
+                await engine.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

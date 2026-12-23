@@ -30,10 +30,32 @@ from ytmusicapi import YTMusic
 import httpx
 import yt_dlp
 
+from fiesta_engine import AcquisitionEngine, AcquisitionUnavailable, LocalTrackExists, Track, file_response
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("ytmusic-stream-server")
 
-app = FastAPI(title="ytmusic-stream-server", version="0.1.0")
+app = FastAPI(title="jellyfiesta-engine", version="2.0.0")
+
+_engine: Optional[AcquisitionEngine] = None
+
+
+def engine() -> AcquisitionEngine:
+    global _engine
+    if _engine is None:
+        _engine = AcquisitionEngine.from_env()
+    return _engine
+
+
+@app.on_event("startup")
+async def _start_engine() -> None:
+    await engine().start()
+
+
+@app.on_event("shutdown")
+async def _stop_engine() -> None:
+    if _engine is not None:
+        await _engine.close()
 
 # A single shared YTMusic client — instantiation is non-trivial.
 _yt: Optional[YTMusic] = None
@@ -243,7 +265,12 @@ def best_match(artist: str, title: str) -> Optional[dict]:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "ytmusic-stream-server", "version": "0.1.0"}
+    return {"ok": True, "service": "jellyfiesta-engine", "version": "2.0.0", "queue": engine().queue_status()}
+
+
+@app.get("/queue")
+def queue():
+    return engine().queue_status()
 
 
 @app.get("/search")
@@ -364,108 +391,31 @@ async def _proxy_audio(audio_url: str, request: Request):
     return FileResponse(cache_file, media_type="audio/mpeg", filename=os.path.basename(cache_file))
 
 
-def _octo_credentials() -> dict:
-    username, password = os.getenv("SUBSONIC_USERNAME"), os.getenv("SUBSONIC_PASSWORD")
-    if not username or not password:
-        raise HTTPException(status_code=503, detail="Octo-Fiesta credentials are not configured.")
-    return {"u": username, "p": password, "v": "1.16.1", "c": "JellyFiesta", "f": "json"}
-
-
-def _octo_id(deezer_id: int) -> str:
-    return f"ext-deezer-song-{deezer_id}"
-
-
-async def _octo_search(artist: str, title: str, duration: Optional[int]) -> Optional[int]:
-    url = os.getenv("OCTO_URL")
-    if not url:
-        return None
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                url.rstrip("/") + "/rest/search3",
-                data={**_octo_credentials(), "query": f"{artist} {title}".strip(),
-                        "artistCount": 0, "albumCount": 0, "songCount": 30},
-            )
-            response.raise_for_status()
-            songs = response.json().get("subsonic-response", {}).get("searchResult3", {}).get("song", [])
-    except (httpx.HTTPError, HTTPException, ValueError) as ex:
-        log.info("Octo-Fiesta search unavailable: %s", type(ex).__name__)
-        return None
-
-    def norm(value: str) -> str:
-        return " ".join((value or "").casefold().split())
-
-    expected_title, expected_artist = norm(title), norm(artist)
-    for song in songs:
-        sid = str(song.get("id", ""))
-        prefix = "ext-deezer-song-"
-        if not sid.startswith(prefix) or not sid[len(prefix):].isdigit():
-            continue
-        if norm(song.get("title", "")) != expected_title:
-            continue
-        artist_name = norm(song.get("artist", ""))
-        if not expected_artist or artist_name != expected_artist:
-            continue
-        found_duration = song.get("duration")
-        if duration and found_duration and abs(int(found_duration) - duration) > max(5, duration * 0.05):
-            continue
-        return int(sid[len(prefix):])
-    return None
-
-
-async def _octo_response(request: Optional[Request], deezer_id: int, endpoint: str):
-    url = os.getenv(endpoint)
-    if not url:
-        raise HTTPException(status_code=503, detail="Octo-Fiesta endpoint is not configured.")
-    data = {**_octo_credentials(), "id": _octo_id(deezer_id)}
-    client = httpx.AsyncClient(timeout=httpx.Timeout(45, connect=5))
-    try:
-        # Octo's file handler ignores Range on POST. Keep credentials in the form body.
-        byte_range = request.headers.get("range") if request else None
-        upstream = await client.send(client.build_request(
-            "GET" if byte_range else "POST", url.rstrip("/") + "/rest/stream", data=data,
-            headers={"Range": byte_range} if byte_range else {},
-        ), stream=True)
-    except httpx.HTTPError as ex:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail="Octo-Fiesta is unavailable.") from ex
-
-    if request and upstream.status_code == 416:
-        await upstream.aclose()
-        await client.aclose()
-        return Response(status_code=416, headers={"content-range": upstream.headers.get("content-range", "bytes */*")})
-    if upstream.status_code not in (200, 206) or not upstream.headers.get("content-type", "").startswith("audio/"):
-        await upstream.aclose()
-        await client.aclose()
-        raise HTTPException(status_code=502, detail="Octo-Fiesta did not return audio.")
-
-    headers = {h: upstream.headers[h] for h in ("content-type", "content-length", "content-range", "accept-ranges") if h in upstream.headers}
-    if request and request.method == "HEAD":
-        await upstream.aclose()
-        await client.aclose()
-        return Response(status_code=upstream.status_code, headers=headers)
-
-    async def body():
-        try:
-            async for chunk in upstream.aiter_bytes():
-                yield chunk
-        finally:
-            await upstream.aclose()
-            await client.aclose()
-    return StreamingResponse(body(), status_code=upstream.status_code, headers=headers)
+def _track_from_query(artist: str, title: str, deezer_id: Optional[int], duration: Optional[int],
+                      album: str = "", album_id: Optional[int] = None) -> Track:
+    return Track(
+        artist=artist, title=title, album=album, deezer_id=deezer_id,
+        album_id=album_id, duration=duration,
+    )
 
 
 @app.api_route("/stream", methods=["GET", "HEAD"])
 async def stream(request: Request, artist: str = Query(""), title: str = Query(...),
                  deezer_id: Optional[int] = Query(None, gt=0),
-                 duration: Optional[int] = Query(None, gt=0)):
-    if deezer_id is None:
-        deezer_id = await _octo_search(artist, title, duration)
-    if deezer_id is not None:
-        try:
-            return await _octo_response(request, deezer_id, "OCTO_URL")
-        except HTTPException:
-            pass
+                 duration: Optional[int] = Query(None, gt=0),
+                 album: str = Query(""), album_id: Optional[int] = Query(None, gt=0)):
+    track = _track_from_query(artist, title, deezer_id, duration, album, album_id)
+    try:
+        path = await engine().resolve(track)
+        return await file_response(request, path)
+    except LocalTrackExists:
+        raise HTTPException(status_code=409, detail="Track exists in the local library; play the local item.")
+    except AcquisitionUnavailable as ex:
+        log.info("authorized acquisition unavailable for %s: %s", track.key, ex)
+    except Exception as ex:
+        log.info("acquisition layer unavailable for %s: %s", track.key, type(ex).__name__)
+
+    # Temporary fallback only; never published to the library.
     match = await asyncio.to_thread(best_match, artist, title)
     if not match or not match.get("videoId"):
         raise HTTPException(status_code=404, detail="No YT Music match.")
@@ -473,14 +423,30 @@ async def stream(request: Request, artist: str = Query(""), title: str = Query(.
 
 
 @app.post("/download")
-async def download(deezer_id: int = Query(..., gt=0)):
+async def download(deezer_id: int = Query(..., gt=0), artist: str = Query(""),
+                   title: str = Query(""), album: str = Query(""),
+                   duration: Optional[int] = Query(None, gt=0),
+                   album_id: Optional[int] = Query(None, gt=0)):
+    track = _track_from_query(artist, title, deezer_id, duration, album, album_id)
     try:
-        response = await _octo_response(None, deezer_id, "OCTO_DOWNLOAD_URL")
-        async for _ in response.body_iterator:
-            pass
-    except (HTTPException, httpx.HTTPError) as ex:
-        raise HTTPException(status_code=502, detail="Octo-Fiesta download failed.") from ex
-    return {"ok": True, "deezer_id": deezer_id}
+        path = await engine().acquire_permanent(track)
+    except LocalTrackExists:
+        return {"ok": True, "deezer_id": deezer_id, "local": True}
+    except AcquisitionUnavailable as ex:
+        raise HTTPException(status_code=502, detail="Authorized acquisition provider is unavailable.") from ex
+    except Exception as ex:
+        raise HTTPException(status_code=502, detail="Acquisition failed.") from ex
+    return {"ok": True, "deezer_id": deezer_id, "path": path.name}
+
+
+@app.post("/acquire/album/{deezer_album_id}")
+async def acquire_album(deezer_album_id: int):
+    try:
+        return await engine().acquire_album(deezer_album_id)
+    except AcquisitionUnavailable as ex:
+        raise HTTPException(status_code=502, detail="Album metadata or provider is unavailable.") from ex
+    except Exception as ex:
+        raise HTTPException(status_code=502, detail="Album acquisition failed.") from ex
 
 
 @app.api_route("/stream/by-video/{video_id}", methods=["GET", "HEAD"])
