@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -21,7 +20,7 @@ public class DeezerClient
 {
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<DeezerClient> _log;
-    private readonly ConcurrentDictionary<string, (DateTime Expires, object Payload)> _cache = new();
+    private readonly InFlightLookup _cache = new(TimeSpan.FromMinutes(5));
 
     public DeezerClient(IHttpClientFactory httpFactory, ILogger<DeezerClient> log)
     {
@@ -95,22 +94,13 @@ public class DeezerClient
 
     private async Task<DzSearchResult<T>> SearchAsync<T>(string entity, string query, int limit, CancellationToken ct) where T : class
     {
-        var key = $"{entity}:{query.ToLowerInvariant()}:{limit}";
-        if (TryCache<DzSearchResult<T>>(key, out var hit)) return hit;
-
-        var url = $"https://api.deezer.com/search/{entity}?q={Uri.EscapeDataString(query)}&limit={limit}";
-        var result = await SendAsync<DzSearchResult<T>>(url, ct).ConfigureAwait(false) ?? new DzSearchResult<T>();
-        Cache(key, result);
-        return result;
+        var key = $"search:{entity}:{query.ToLowerInvariant()}:{limit}";
+        var path = $"search/{entity}?q={Uri.EscapeDataString(query)}&limit={limit}";
+        return await FetchOneAsync<DzSearchResult<T>>(path, key, ct).ConfigureAwait(false) ?? new();
     }
 
-    private async Task<T?> FetchOneAsync<T>(string path, string cacheKey, CancellationToken ct) where T : class
-    {
-        if (TryCache<T>(cacheKey, out var hit)) return hit;
-        var result = await SendAsync<T>($"https://api.deezer.com/{path}", ct).ConfigureAwait(false);
-        if (result is not null) Cache(cacheKey, result);
-        return result;
-    }
+    private Task<T?> FetchOneAsync<T>(string path, string cacheKey, CancellationToken ct) where T : class =>
+        _cache.GetAsync(cacheKey, () => SendAsync<T>($"https://api.deezer.com/{path}", CancellationToken.None), ct);
 
     private async Task<T?> SendAsync<T>(string url, CancellationToken ct) where T : class
     {
@@ -131,20 +121,6 @@ public class DeezerClient
             _log.LogDebug(ex, "Deezer request failed: {Url}", url);
             return null;
         }
-    }
-
-    private bool TryCache<T>(string key, out T value) where T : class
-    {
-        if (_cache.TryGetValue(key, out var entry) && entry.Expires > DateTime.UtcNow && entry.Payload is T t)
-        { value = t; return true; }
-        value = default!;
-        return false;
-    }
-
-    private void Cache(string key, object value)
-    {
-        // Shorter TTL than MB — Deezer is fast, freshness matters more than savings.
-        _cache[key] = (DateTime.UtcNow.AddMinutes(5), value);
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)

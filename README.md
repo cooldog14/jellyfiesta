@@ -19,6 +19,13 @@ There is no Subsonic, Navidrome, Octo-Fiesta or Feishin dependency in the v2
 stack. Jellyfin remains the library and player; the engine writes only to the
 configured music inbox.
 
+Search keeps owned music first. When local matches exist, JellyFiesta waits
+up to 200 ms for optional catalog results. A slower response can appear on
+the next search. Without local matches, discovery gets up to 1.5 seconds.
+Artist albums and videos get 250 ms with local results, otherwise 1.5 and
+2.5 seconds respectively. Concurrent requests share public catalog lookups,
+never user library results.
+
 ## Acquisition providers
 
 Implemented acquisition providers:

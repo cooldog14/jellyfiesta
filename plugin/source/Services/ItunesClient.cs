@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -25,8 +24,7 @@ public class ItunesClient
 {
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<ItunesClient> _log;
-    private readonly ConcurrentDictionary<string, (DateTime Expires, ITunesSearchResponse Payload)> _cache = new();
-    private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
+    private readonly InFlightLookup _cache = new(TimeSpan.FromHours(6));
 
     public ItunesClient(IHttpClientFactory httpFactory, ILogger<ItunesClient> log)
     {
@@ -39,25 +37,23 @@ public class ItunesClient
     /// most `limit` results. Network/parse failures swallow to an empty
     /// result so callers don't need to handle exceptions.
     /// </summary>
-    public async Task<ITunesSearchResponse?> SearchSongsAsync(string query, int limit, CancellationToken ct)
-    {
-        var key = $"song:{query.ToLowerInvariant()}:{limit}";
-        if (_cache.TryGetValue(key, out var hit) && hit.Expires > DateTime.UtcNow) return hit.Payload;
+    public Task<ITunesSearchResponse?> SearchSongsAsync(string query, int limit, CancellationToken ct) =>
+        _cache.GetAsync($"song:{query.ToLowerInvariant()}:{limit}", () => FetchAsync(query, limit), ct);
 
+    private async Task<ITunesSearchResponse?> FetchAsync(string query, int limit)
+    {
         var url = $"https://itunes.apple.com/search?term={Uri.EscapeDataString(query)}&entity=song&limit={limit}";
         try
         {
             using var http = _httpFactory.CreateClient();
             http.Timeout = TimeSpan.FromSeconds(10);
-            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            using var resp = await http.GetAsync(url).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 _log.LogDebug("iTunes {Url} -> {Status}", url, (int)resp.StatusCode);
                 return null;
             }
-            var body = await resp.Content.ReadFromJsonAsync<ITunesSearchResponse>(JsonOpts, ct).ConfigureAwait(false);
-            if (body is not null) _cache[key] = (DateTime.UtcNow + CacheTtl, body);
-            return body;
+            return await resp.Content.ReadFromJsonAsync<ITunesSearchResponse>(JsonOpts).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

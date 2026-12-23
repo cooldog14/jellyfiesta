@@ -506,7 +506,6 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
 
             // (c) AlbumIds=stubGuid → the music album-detail page queries tracks this way.
             var hasAlbumIds = TryExtractGuidListFromQuery(ctx.HttpContext, "albumIds", out var albumIds);
-            _log.LogInformation("[mdiscover] albumIds extract: hasMatch={Has} count={N}", hasAlbumIds, albumIds.Count);
             if (hasAlbumIds)
             {
                 foreach (var albumGuid in albumIds)

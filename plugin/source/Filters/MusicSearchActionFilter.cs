@@ -88,6 +88,13 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         return null;
     }
 
+    private static bool HasResults(ResultExecutingContext ctx) => (ctx.Result as ObjectResult)?.Value switch
+    {
+        QueryResult<BaseItemDto> items => items.Items.Any(),
+        SearchHintResult hints => hints.SearchHints.Any(),
+        _ => false
+    };
+
     public async Task OnResultExecutionAsync(ResultExecutingContext ctx, ResultExecutionDelegate next)
     {
         try
@@ -96,9 +103,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             if (should)
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.HttpContext.RequestAborted);
-                cts.CancelAfter(TimeSpan.FromSeconds(3));
-                await TryAugmentAsync(ctx, term!, cts.Token).ConfigureAwait(false);
-                _log.LogInformation("[mdiscover-search] cache size after augment: {Size}", _cache.Count);
+                await TryAugmentAsync(ctx, term!, cts).ConfigureAwait(false);
             }
             else if (ctx.Result is ObjectResult { Value: QueryResult<BaseItemDto> artistPage }
                 && ExtractIncludeItemTypes(ctx.HttpContext).Contains("MusicAlbum")
@@ -115,15 +120,13 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             else if (ShouldAugmentArtistAlbums(ctx))
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.HttpContext.RequestAborted);
-                cts.CancelAfter(TimeSpan.FromSeconds(3));
+                cts.CancelAfter(HasResults(ctx) ? 250 : 1500);
                 await TryAugmentArtistAlbumsAsync(ctx, cts.Token).ConfigureAwait(false);
             }
             else if (ShouldAugmentArtistVideos(ctx))
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.HttpContext.RequestAborted);
-                // YT-Music search calls can be slow on cold cache. Give it a
-                // bit more headroom than the album augmenter.
-                cts.CancelAfter(TimeSpan.FromSeconds(8));
+                cts.CancelAfter(HasResults(ctx) ? 250 : 2500);
                 await TryAugmentArtistVideosAsync(ctx, cts.Token).ConfigureAwait(false);
             }
             else if (ShouldAugmentRecentlyPlayed(ctx))
@@ -712,11 +715,10 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         List<YtVideoSearchResult> videos;
         try
         {
-            using var client = _httpFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(7);
-            var resp = await client.GetFromJsonAsync<YtVideoSearchResponse>(url, ct).ConfigureAwait(false);
+            var resp = await VideoLookups.GetAsync(url, () => FetchVideosAsync(url), ct).ConfigureAwait(false);
             videos = resp?.Videos ?? new();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             _log.LogWarning(ex, "[mdiscover-search] artist-video fetch failed for {Artist}", artistName);
@@ -864,6 +866,15 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         };
     }
 
+    private static readonly InFlightLookup VideoLookups = new(TimeSpan.FromMinutes(5));
+
+    private async Task<YtVideoSearchResponse?> FetchVideosAsync(string url)
+    {
+        using var client = _httpFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(7);
+        return await client.GetFromJsonAsync<YtVideoSearchResponse>(url).ConfigureAwait(false);
+    }
+
     // Response shapes for the /search/videos endpoint on ytmusic-stream-server.
     private class YtVideoSearchResponse
     {
@@ -909,7 +920,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         return false;
     }
 
-    private async Task TryAugmentAsync(ResultExecutingContext ctx, string term, CancellationToken ct)
+    private async Task TryAugmentAsync(ResultExecutingContext ctx, string term, CancellationTokenSource cts)
     {
         if (ctx.Result is not ObjectResult or || or.Value is null) return;
 
@@ -933,7 +944,8 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             if (!string.IsNullOrWhiteSpace(cfg.YtMusicStreamServerUrl)
                 && or.Value is QueryResult<BaseItemDto> qrV)
             {
-                await AugmentVideoSearchAsync(qrV, term, cfg, ct).ConfigureAwait(false);
+                cts.CancelAfter(HasResults(ctx) ? 250 : 2500);
+                await AugmentVideoSearchAsync(qrV, term, cfg, cts.Token).ConfigureAwait(false);
             }
             return;
         }
@@ -999,18 +1011,25 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         // in parallel. iTunes is treated as track-only — its API doesn't
         // return artists/albums in a way that matches Deezer's shape, and
         // most discovery value is at the song level anyway.
+        cts.CancelAfter(HasResults(ctx) ? 200 : 1500);
+        var ct = cts.Token;
         var artistsTask = _deezer.SearchArtistsAsync(term, limit, ct);
         var albumsTask = _deezer.SearchAlbumsAsync(term, limit, ct);
         var tracksTask = _deezer.SearchTracksAsync(term, limit, ct);
         var itunesTask = cfg.EnableItunesSearch
             ? _itunes.SearchSongsAsync(term, limit, ct)
             : Task.FromResult<ItunesClient.ITunesSearchResponse?>(null);
-        await Task.WhenAll(artistsTask, albumsTask, tracksTask, itunesTask).ConfigureAwait(false);
+        try { await Task.WhenAll(artistsTask, albumsTask, tracksTask, itunesTask).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            http.RequestAborted.ThrowIfCancellationRequested();
+        }
 
-        var artists = artistsTask.Result.Data ?? new();
-        var albums = albumsTask.Result.Data ?? new();
-        var tracks = tracksTask.Result.Data ?? new();
-        var itunesSongs = itunesTask.Result?.Results ?? new();
+        // A slow provider must not discard the others' completed results.
+        var artists = (artistsTask.IsCompletedSuccessfully ? artistsTask.Result.Data : null) ?? new();
+        var albums = (albumsTask.IsCompletedSuccessfully ? albumsTask.Result.Data : null) ?? new();
+        var tracks = (tracksTask.IsCompletedSuccessfully ? tracksTask.Result.Data : null) ?? new();
+        var itunesSongs = (itunesTask.IsCompletedSuccessfully ? itunesTask.Result?.Results : null) ?? new();
 
         switch (or.Value)
         {
@@ -1036,11 +1055,10 @@ public class MusicSearchActionFilter : IAsyncResultFilter
         List<YtVideoSearchResult> videos;
         try
         {
-            using var client = _httpFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(7);
-            var resp = await client.GetFromJsonAsync<YtVideoSearchResponse>(url, ct).ConfigureAwait(false);
+            var resp = await VideoLookups.GetAsync(url, () => FetchVideosAsync(url), ct).ConfigureAwait(false);
             videos = resp?.Videos ?? new();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             _log.LogWarning(ex, "[mdiscover-search] video-search fetch failed for '{Term}'", term);
