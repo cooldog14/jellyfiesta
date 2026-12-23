@@ -10,7 +10,7 @@ JellyFiesta is a fork of [JellyMusicDiscovery](https://github.com/DrGitStone/Jel
 
 Original project license: MIT. See [LICENSE](LICENSE).
 
-Repository: [codeberg.org/frcs/jellyfiesta](https://codeberg.org/frcs/jellyfiesta)
+Repository: [github.com/cooldog14/jellyfiesta](https://github.com/cooldog14/jellyfiesta)
 
 JellyFiesta v2 adds the Jellyfin 12.4 plugin changes and a separate private acquisition engine. It does not depend on Subsonic, Navidrome, Octo-Fiesta or Feishin.
 
