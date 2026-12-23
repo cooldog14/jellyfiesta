@@ -101,12 +101,14 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
     // and throws ArgumentException("Invalid parent id") for stub Guids.
     public async Task OnActionExecutionAsync(ActionExecutingContext ctx, ActionExecutionDelegate next)
     {
+        if (ctx.HttpContext.User.Identity?.IsAuthenticated != true)
+        {
+            await next();
+            return;
+        }
+
         try
         {
-            // Trace every fire so we can see exactly what's happening when the album page loads.
-            _log.LogInformation("[mdiscover] action fire: {Method} {Path}{Query}",
-                ctx.HttpContext.Request.Method, ctx.HttpContext.Request.Path, ctx.HttpContext.Request.QueryString);
-
             // (a-pre-pre) Playlist endpoints. PlaylistManager silently filters
             // out our stubs even though they're registered — so we bypass it
             // entirely for /Playlists/{id}/Items POSTs. We:
@@ -209,7 +211,11 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                     var isPost = HttpMethods.IsPost(ctx.HttpContext.Request.Method);
                     _log.LogInformation("[mdiscover] favorite tapped (URL, {Method}, stub): {Id} kind={Kind}",
                         ctx.HttpContext.Request.Method, favId, favEntry.Kind);
-                    FireLidarrAddIfFavorited(favEntry);
+                    if (isPost && !await RequestFavoriteAsync(favEntry, ctx.HttpContext.RequestAborted))
+                    {
+                        ctx.Result = new StatusCodeResult(502);
+                        return;
+                    }
                     ctx.Result = new ObjectResult(new MediaBrowser.Model.Dto.UserItemDataDto
                     {
                         ItemId = favId,
@@ -227,7 +233,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                 //      ask Lidarr to fill it in.
                 //   b) it's a stale stub from a session before our last restart.
                 //      Library lookup will return null. Log + fall through.
-                if (TryFireLidarrFromLibraryItem(favId))
+                if (HttpMethods.IsPost(ctx.HttpContext.Request.Method) && TryFireLidarrFromLibraryItem(favId))
                 {
                     // Don't short-circuit — let Jellyfin save the favorite normally
                     // (the album is real, so the favorite genuinely applies).
@@ -243,9 +249,10 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                 if (_cache.TryGet(udId, out var udEntry) && udEntry is not null)
                 {
                     _log.LogInformation("[mdiscover] UserData update (stub): {Id} kind={Kind} isFavorite={Fav}", udId, udEntry.Kind, udIsFav);
-                    if (udIsFav)
+                    if (udIsFav && !await RequestFavoriteAsync(udEntry, ctx.HttpContext.RequestAborted))
                     {
-                        FireLidarrAddIfFavorited(udEntry);
+                        ctx.Result = new StatusCodeResult(502);
+                        return;
                     }
                     // Short-circuit for stub items — Jellyfin's SaveUserData
                     // would throw "Invalid item id" otherwise.
@@ -332,7 +339,6 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                         {
                             redirTarget += $"?api_key={Uri.EscapeDataString(rak.ToString())}";
                         }
-                        _log.LogInformation("[mdiscover] /Audio radio universal-bounce: {Id} → {Target}", aId, redirTarget);
                         ctx.Result = new RedirectResult(redirTarget, permanent: false);
                         return;
                     }
@@ -361,21 +367,20 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
 
                     if (wantsRedirect)
                     {
-                        var redirTarget = $"/Audio/{aId:N}/main.mp3";
-                        // Forward the api_key so the redirect target stays auth'd.
+                        var redirTarget = $"{ctx.HttpContext.Request.PathBase}/Audio/{aId:N}/stream";
                         if (ctx.HttpContext.Request.Query.TryGetValue("ApiKey", out var ak)
                             || ctx.HttpContext.Request.Query.TryGetValue("api_key", out ak))
                         {
                             redirTarget += $"?api_key={Uri.EscapeDataString(ak.ToString())}";
                         }
-                        _log.LogInformation("[mdiscover] /Audio universal redirect: {Id} → {Target}", aId, redirTarget);
                         ctx.Result = new RedirectResult(redirTarget, permanent: false);
                         return;
                     }
 
                     var qs = $"artist={Uri.EscapeDataString(aEntry.Artist ?? string.Empty)}&title={Uri.EscapeDataString(aEntry.TrackTitle ?? string.Empty)}";
+                    if (aEntry.DeezerTrackId is > 0) qs += $"&deezer_id={aEntry.DeezerTrackId}";
+                    if (aEntry.DurationSeconds is > 0) qs += $"&duration={aEntry.DurationSeconds}";
                     var upstreamUrl = $"{cfg.YtMusicStreamServerUrl.TrimEnd('/')}/stream?{qs}";
-                    _log.LogInformation("[mdiscover] /Audio proxy: {Artist} - {Title} ← {Url}", aEntry.Artist, aEntry.TrackTitle, upstreamUrl);
 
                     // Fire-and-forget: nudge Jellyfin's session state so the
                     // client's now-playing UI updates on auto-advance. Without
@@ -1080,6 +1085,26 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
     /// just want to avoid mashing the heart icon spamming Lidarr — hence the
     /// 15-second per-album cooldown rather than permanent dedup.
     /// </summary>
+    private async Task<bool> RequestFavoriteAsync(DiscoveryItemCache.Entry entry, CancellationToken ct)
+    {
+        if (entry is not { Kind: "track", DeezerTrackId: > 0 })
+        {
+            FireLidarrAddIfFavorited(entry);
+            return true;
+        }
+
+        var server = Plugin.Instance!.Configuration.YtMusicStreamServerUrl.TrimEnd('/');
+        if (server.Length == 0) return false;
+        using var client = _httpFactory.CreateClient();
+        try
+        {
+            using var response = await client.PostAsync($"{server}/download?deezer_id={entry.DeezerTrackId}", null, ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException) { return false; }
+        catch (OperationCanceledException) { return false; }
+    }
+
     private void FireLidarrAddIfFavorited(DiscoveryItemCache.Entry entry)
     {
         // Track-level favorites: download just the one song via slskd
@@ -1717,7 +1742,8 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             using var http = _httpFactory.CreateClient();
             http.Timeout = Timeout.InfiniteTimeSpan; // streaming response
 
-            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, upstreamUrl);
+            var method = HttpMethods.IsHead(httpCtx.Request.Method) ? HttpMethod.Head : HttpMethod.Get;
+            using var req = new HttpRequestMessage(method, upstreamUrl);
             if (httpCtx.Request.Headers.TryGetValue("Range", out var range) && !string.IsNullOrWhiteSpace(range))
                 req.Headers.TryAddWithoutValidation("Range", range.ToString());
 
@@ -1745,8 +1771,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             }
             if (upstream.Headers.TryGetValues("Accept-Ranges", out var ar))
                 httpCtx.Response.Headers["Accept-Ranges"] = ar.ToArray();
-            else
-                httpCtx.Response.Headers["Accept-Ranges"] = "bytes";
+            if (method == HttpMethod.Head) return;
 
             await using var stream = await upstream.Content.ReadAsStreamAsync(httpCtx.RequestAborted).ConfigureAwait(false);
 
@@ -1763,7 +1788,11 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             }
         }
         catch (OperationCanceledException) { /* client disconnected */ }
-        catch (Exception ex) { _log.LogWarning(ex, "[mdiscover] proxy stream failed"); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            if (httpCtx.Response.HasStarted) httpCtx.Abort();
+            else httpCtx.Response.StatusCode = StatusCodes.Status502BadGateway;
+        }
     }
 
     /// <summary>
@@ -1922,9 +1951,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             ? (long?)TimeSpan.FromSeconds(e.DurationSeconds.Value).Ticks
             : null;
 
-        // PlaybackInfo metadata MUST match the bytes we actually serve.
-        // ytmusic-stream-server transcodes everything to MP3 (192kbps stereo)
-        // so the audio engine can detect end-of-stream cleanly.
+        // Provider selection happens on GET. Only the response knows the final codec.
         //
         // Protocol=File + IsRemote=false matches what Jellyfin returns for
         // physical-library tracks. Web's player has a path that uses
@@ -1934,9 +1961,6 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         var audioStream = new MediaStream
         {
             Type = MediaStreamType.Audio,
-            Codec = "mp3",
-            BitRate = 192_000,
-            SampleRate = 44_100,
             Channels = 2,
             ChannelLayout = "stereo",
             Index = 0,
@@ -1953,17 +1977,15 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             // /data/... is what Jellyfin returns for real items — web sees
             // it as a server-side filesystem path, not a URL, and falls
             // through to /Audio/{id}/universal instead.
-            Path = $"/data/music/streamed/{id:N}.mp3",
+            Path = $"/data/music/streamed/{id:N}",
             Protocol = MediaProtocol.File,
             IsRemote = false,
             Type = MediaSourceType.Default,
             Name = e.TrackTitle ?? "(unknown track)",
-            Container = "mp3",
-            SupportsTranscoding = true,
+            SupportsTranscoding = false,
             SupportsDirectStream = true,
             SupportsDirectPlay = true,
             RunTimeTicks = runtimeTicks,
-            Bitrate = 192_000,
             DefaultAudioStreamIndex = 0,
             MediaStreams = new List<MediaStream> { audioStream },
             MediaAttachments = Array.Empty<MediaBrowser.Model.Entities.MediaAttachment>(),
@@ -2179,9 +2201,6 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                     new MediaStream
                     {
                         Type = MediaStreamType.Audio,
-                        Codec = "mp3",
-                        BitRate = 192_000,
-                        SampleRate = 44_100,
                         Channels = 2,
                         ChannelLayout = "stereo",
                         Index = 0,

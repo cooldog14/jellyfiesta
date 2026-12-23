@@ -1,0 +1,8 @@
+.env
+.env.*
+bin/
+obj/
+plugin/artifacts/
+__pycache__/
+.venv/
+.pytest_cache/

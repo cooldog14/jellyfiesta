@@ -230,6 +230,8 @@ public class DiscoveryPlaylistFeed
             _log.LogInformation("[mdiscover-feed] Deezer chart '{Name}' = {N} tracks", name, pl.TrackIds.Count);
         }
 
+        await RefreshConfiguredDeezerPlaylistsAsync(ct).ConfigureAwait(false);
+
         // "New Releases This Week" — synthesize from chart-albums by
         // expanding the top albums to their tracks. Limit to 5 albums to
         // keep API calls reasonable; that gives ~50 tracks total.
@@ -264,6 +266,54 @@ public class DiscoveryPlaylistFeed
         catch (Exception ex)
         {
             _log.LogDebug(ex, "[mdiscover-feed] new releases build failed (non-fatal)");
+        }
+    }
+
+    private async Task RefreshConfiguredDeezerPlaylistsAsync(CancellationToken ct)
+    {
+        var configured = Environment.GetEnvironmentVariable("JELLYFIESTA_DEEZER_PLAYLISTS");
+        if (string.IsNullOrWhiteSpace(configured)) return;
+
+        foreach (var rawId in configured.Split(','))
+        {
+            if (!long.TryParse(rawId.Trim(), out var playlistId) || playlistId <= 0) continue;
+            try
+            {
+                var metadata = await _deezer.GetPlaylistAsync(playlistId, ct).ConfigureAwait(false);
+                if (metadata is null || metadata.Id != playlistId || string.IsNullOrWhiteSpace(metadata.Title)) continue;
+
+                var pl = SynthesizePlaylist($"deezer-playlist-{playlistId}", metadata.Title, metadata.Description, "deezer");
+                pl.TrackIds.Clear();
+                pl.ImageUrl = metadata.PictureXl ?? metadata.PictureBig;
+
+                const int pageSize = 100;
+                var index = 0;
+                var total = Math.Max(0, metadata.TrackCount);
+                while (index < total)
+                {
+                    var page = await _deezer.GetPlaylistTracksAsync(playlistId, index, pageSize, ct).ConfigureAwait(false);
+                    if (page?.Data is not { Count: > 0 } tracks) break;
+
+                    foreach (var track in tracks)
+                    {
+                        var stubId = MaterializeTrack(track);
+                        if (stubId.HasValue) pl.TrackIds.Add(stubId.Value);
+                    }
+
+                    index += tracks.Count;
+                    if (page.Total > 0) total = Math.Min(total, page.Total);
+                    if (tracks.Count < pageSize) break;
+                }
+
+                pl.FetchedAt = DateTime.UtcNow;
+                _byId[pl.Id] = pl;
+                _log.LogInformation("[mdiscover-feed] Deezer playlist {Id} '{Name}' = {N} tracks",
+                    playlistId, pl.Name, pl.TrackIds.Count);
+            }
+            catch (Exception ex)
+            {
+                _log.LogDebug(ex, "[mdiscover-feed] configured playlist {Id} fetch failed", playlistId);
+            }
         }
     }
 

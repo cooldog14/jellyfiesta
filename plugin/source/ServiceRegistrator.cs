@@ -33,7 +33,6 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<PlaylistStubLinks>();
         services.AddSingleton<DiscoveryPlaylistFeed>();
         services.AddSingleton<DiscoveryManager>();
-        services.AddSingleton<StreamSessionRegistry>();
         services.AddSingleton<DiscoveryItemCache>();
         services.AddSingleton<IMediaSourceProvider, DiscoveryMediaSourceProvider>();
 

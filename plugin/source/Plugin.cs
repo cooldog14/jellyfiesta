@@ -21,12 +21,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Captured at plugin registration so filters can stamp BaseItemDto.ServerId on synthetic items.</summary>
     public static string? ServerSystemId { get; set; }
 
-    public override string Name => "Music Discovery";
+    public override string Name => "JellyFiesta";
 
-    public override Guid Id => Guid.Parse("7b3a1c84-9a2f-4d66-8c12-5f9a8d7e6b40");
+    public override Guid Id => Guid.Parse("56d74858-664e-4411-a27c-4ed1f6463542");
 
     public override string Description =>
-        "Search MusicBrainz inside Jellyfin and request via Lidarr / slskd.";
+        "Discover music and play through Octo-Fiesta with YouTube Music fallback.";
 
     public IEnumerable<PluginPageInfo> GetPages()
     {
@@ -35,7 +35,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             Name = "MusicDiscoveryConfig",
             EnableInMainMenu = true,
-            DisplayName = "Music Discovery",
+            DisplayName = Name,
             EmbeddedResourcePath = $"{prefix}.Configuration.configPage.html",
         };
     }
