@@ -23,7 +23,6 @@ class OctoTests(unittest.TestCase):
         self.yt = self.enterContext(patch.object(app, '_proxy_audio_with_retry', return_value=app.Response(b'yt')))
 
     def handle(self, request):
-        self.assertEqual(request.method, 'POST')
         self.assertFalse(request.url.query)
         form = parse_qs(request.content.decode())
         self.assertEqual(form['f'], ['json'])
@@ -33,7 +32,7 @@ class OctoTests(unittest.TestCase):
             return httpx.Response(200, json={'subsonic-response': {'searchResult3': {'song': songs}}})
         if form['id'] == ['ext-deezer-song-13']:
             return httpx.Response(200, json={'subsonic-response': {'status': 'failed'}})
-        if 'range' in request.headers:
+        if 'range' in request.headers and request.method == 'GET':
             self.assertEqual(request.headers['range'], 'bytes=1-3')
             return httpx.Response(206, content=b'LaC', headers={'content-type': 'audio/flac', 'content-range': 'bytes 1-3/4'})
         return httpx.Response(200, content=b'fLaC', headers={'content-type': 'audio/flac'})

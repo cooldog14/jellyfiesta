@@ -337,7 +337,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                         if (ctx.HttpContext.Request.Query.TryGetValue("ApiKey", out var rak)
                             || ctx.HttpContext.Request.Query.TryGetValue("api_key", out rak))
                         {
-                            redirTarget += $"?api_key={Uri.EscapeDataString(rak.ToString())}";
+                            redirTarget += $"?ApiKey={Uri.EscapeDataString(rak.ToString())}";
                         }
                         ctx.Result = new RedirectResult(redirTarget, permanent: false);
                         return;
@@ -371,7 +371,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                         if (ctx.HttpContext.Request.Query.TryGetValue("ApiKey", out var ak)
                             || ctx.HttpContext.Request.Query.TryGetValue("api_key", out ak))
                         {
-                            redirTarget += $"?api_key={Uri.EscapeDataString(ak.ToString())}";
+                            redirTarget += $"?ApiKey={Uri.EscapeDataString(ak.ToString())}";
                         }
                         ctx.Result = new RedirectResult(redirTarget, permanent: false);
                         return;
@@ -2114,7 +2114,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
 
     private static BaseItemDto BuildDtoFromCache(Guid id, DiscoveryItemCache.Entry e)
     {
-        var imageTags = new Dictionary<ImageType, string> { { ImageType.Primary, "deezer-" + id.ToString("N") } };
+        var imageTags = new Dictionary<ImageType, string> { [ImageType.Primary] = (e.Kind == "album" ? "online-" : "deezer-") + id.ToString("N") };
         var blurHashes = new Dictionary<ImageType, Dictionary<string, string>> { { ImageType.Primary, new Dictionary<string, string>() } };
 
         NameGuidPair[]? artistPair = null;
