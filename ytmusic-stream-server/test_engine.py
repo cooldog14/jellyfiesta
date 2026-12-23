@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -49,6 +50,43 @@ class FakeCatalog:
 
     async def get_album(self, album_id):
         return None, self.albums.get(album_id, [])
+
+
+class JellyfinLibraryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prefers_owned_file_over_pathless_search_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            music = Path(tmp) / "music"
+            owned = music / "Artist" / "Song.flac"
+            owned.parent.mkdir(parents=True)
+            owned.write_bytes(b"fLaC-owned")
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                self.assertEqual(request.url.params["SearchTerm"], "Song")
+                return httpx.Response(200, json={"Items": [
+                    {"Name": "Song", "Artists": ["Artist"], "ProviderIds": {"DeezerTrack": "123"}},
+                    {"Name": "Song", "Artists": ["Artist"], "Path": "/data/media/music/Artist/Song.flac"},
+                ]})
+
+            library = JellyfinLibrary(
+                "http://jellyfin", "key", str(music), "/data/media/music",
+                transport=httpx.MockTransport(handler),
+            )
+            hit = await library.find(Track(artist="Artist", title="Song", deezer_id=123))
+            self.assertTrue(hit.found)
+            self.assertEqual(hit.path, owned)
+
+    async def test_pathless_online_results_are_not_owned(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"Items": [
+                {"Name": "Song", "Artists": ["Artist"], "ProviderIds": {"DeezerTrack": "123"}},
+            ]})
+
+        library = JellyfinLibrary(
+            "http://jellyfin", "key", None, "/data/media/music",
+            transport=httpx.MockTransport(handler),
+        )
+        hit = await library.find(Track(artist="Artist", title="Song", deezer_id=123))
+        self.assertFalse(hit.found)
 
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
