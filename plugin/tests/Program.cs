@@ -1,4 +1,5 @@
 using JellyMusicDiscovery.Services;
+using MediaBrowser.Model.Session;
 
 var cache = new InFlightLookup(TimeSpan.FromMinutes(5));
 var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -15,3 +16,15 @@ if (await second != "tracks" || await cache.GetAsync("album", Unexpected, defaul
 if (await cache.GetAsync("artist", () => Task.FromResult<string?>(null), default) is not null ||
     await cache.GetAsync("artist", () => Task.FromResult<string?>("albums"), default) != "albums")
     throw new Exception("A failed lookup poisoned the cache");
+
+var a = Guid.NewGuid();
+var b = Guid.NewGuid();
+var c = Guid.NewGuid();
+QueueItem[] queue = [new() { Id = a, PlaylistItemId = "1" }, new() { Id = b },
+                     new() { Id = a, PlaylistItemId = "2" }, new() { Id = c }];
+if (QueueChoice.Next(queue, a, "2", RepeatMode.RepeatNone) != c ||
+    QueueChoice.Next(queue, a, null, RepeatMode.RepeatNone) != Guid.Empty ||
+    QueueChoice.Next(queue, b, null, RepeatMode.RepeatOne) != Guid.Empty ||
+    QueueChoice.Next(queue, c, null, RepeatMode.RepeatNone) != Guid.Empty ||
+    QueueChoice.Next(queue, c, null, RepeatMode.RepeatAll) != a)
+    throw new Exception("Queue preparation picked an incorrect successor");
