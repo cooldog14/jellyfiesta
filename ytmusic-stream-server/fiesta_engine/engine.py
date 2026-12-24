@@ -39,6 +39,7 @@ class AcquisitionEngine:
         library: JellyfinLibrary | None = None,
         catalog: DeezerCatalog | None = None,
         max_concurrent: int = 2,
+        album_delay: float = 2.0,
     ):
         self.inbox = Path(inbox)
         self.state = Path(state)
@@ -47,11 +48,14 @@ class AcquisitionEngine:
         self.catalog = catalog or DeezerCatalog()
         self.store = CatalogStore(self.inbox, self.state)
         self.max_concurrent = max(1, max_concurrent)
+        self.album_delay = max(0.0, album_delay)
         self._semaphore = asyncio.Semaphore(self.max_concurrent)
         self._locks: dict[str, asyncio.Lock] = {}
         self._queue_file = self.state / "queue.json"
         self._pending: dict[str, Track] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._album_tasks: dict[int, asyncio.Task] = {}
+        self._album_done: set[int] = set()
         self._prepared: dict[str, tuple[float, Track, Path | None]] = {}
         self._load_queue()
 
@@ -66,7 +70,11 @@ class AcquisitionEngine:
             os.getenv("JELLYFIN_MUSIC_ROOT", "/music"),
             os.getenv("JELLYFIN_REMOTE_MUSIC_ROOT", "/data/media/music"),
         )
-        return cls(inbox, state, provider, library, DeezerCatalog(os.getenv("DEEZER_API_BASE")))
+        try:
+            album_delay = float(os.getenv("JELLYFIESTA_ALBUM_DELAY", "2"))
+        except ValueError:
+            album_delay = 2.0
+        return cls(inbox, state, provider, library, DeezerCatalog(os.getenv("DEEZER_API_BASE")), album_delay=album_delay)
 
     def _load_queue(self) -> None:
         if not self._queue_file.exists():
@@ -109,7 +117,7 @@ class AcquisitionEngine:
         return lock
 
     async def _metadata(self, track: Track) -> Track:
-        if track.deezer_id and (not track.artist or not track.title or not track.album):
+        if track.deezer_id and (not track.artist or not track.title or not track.album or not track.album_id):
             found = await self.catalog.get_track(track.deezer_id)
             if found:
                 return Track(
@@ -143,7 +151,36 @@ class AcquisitionEngine:
         with path.open("rb") as audio:
             audio.read(128 * 1024)
 
-    async def resolve(self, track: Track) -> Path:
+    def _schedule_album(self, album_id: int) -> None:
+        if album_id in self._album_tasks or album_id in self._album_done:
+            return
+        task = asyncio.create_task(self._run_album(album_id))
+        self._album_tasks[album_id] = task
+        self._tasks.add(task)
+
+        def done(completed: asyncio.Task) -> None:
+            self._tasks.discard(completed)
+            if self._album_tasks.get(album_id) is completed:
+                self._album_tasks.pop(album_id, None)
+
+        task.add_done_callback(done)
+
+    async def _run_album(self, album_id: int) -> None:
+        try:
+            if self.album_delay:
+                await asyncio.sleep(self.album_delay)
+            result = await self.acquire_album(album_id)
+            self._album_done.add(album_id)
+            log.info(
+                "album %s backfill complete: acquired=%d skipped=%d failed=%d",
+                album_id, len(result["acquired"]), len(result["skipped"]), len(result["failed"]),
+            )
+        except AcquisitionError as ex:
+            log.info("album %s backfill unavailable: %s", album_id, type(ex).__name__)
+        except Exception:
+            log.exception("album %s backfill failed", album_id)
+
+    async def resolve(self, track: Track, *, complete_album: bool = False) -> Path:
         """Return an owned file, or acquire from an authorized provider.
 
         Local Jellyfin hits are returned without provider work. If Jellyfin
@@ -152,6 +189,8 @@ class AcquisitionEngine:
         """
         cached = self.store.lookup(track)
         if cached:
+            if complete_album and track.album_id:
+                self._schedule_album(track.album_id)
             return cached
         prepared = self._prepared.pop(track.key, None)
         if prepared and prepared[0] > asyncio.get_running_loop().time():
@@ -194,6 +233,8 @@ class AcquisitionEngine:
                             shutil.move(str(audio.path), str(destination))
                         tag_audio(destination, track)
                         self.store.record(track, destination)
+                        if complete_album and track.album_id:
+                            self._schedule_album(track.album_id)
                         return destination
                     finally:
                         shutil.rmtree(work, ignore_errors=True)
@@ -209,7 +250,9 @@ class AcquisitionEngine:
         if not tracks:
             raise AcquisitionUnavailable("Deezer album metadata is unavailable.")
         acquired, skipped, failed = [], [], []
-        for track in tracks:
+        for index, track in enumerate(tracks):
+            if index and self.album_delay and self.store.lookup(track) is None:
+                await asyncio.sleep(self.album_delay)
             if track.album_id is None:
                 track.album_id = album_id
             was_cached = self.store.lookup(track) is not None

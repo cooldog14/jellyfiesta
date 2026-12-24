@@ -416,7 +416,7 @@ async def stream(request: Request, artist: str = Query(""), title: str = Query(.
                  album: str = Query(""), album_id: Optional[int] = Query(None, gt=0)):
     track = _track_from_query(artist, title, deezer_id, duration, album, album_id)
     try:
-        path = await engine().resolve(track)
+        path = await engine().resolve(track, complete_album=True)
         return await file_response(request, path)
     except LocalTrackExists:
         raise HTTPException(status_code=409, detail="Track exists in the local library; play the local item.")

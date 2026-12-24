@@ -17,6 +17,7 @@
 | `MEDIA_NETWORK` | no | `media_default` | External Docker network shared with Jellyfin. |
 | `DEEZER_ARL` | no | — | Deezer account ARL. Enables direct Deezer acquisition. |
 | `DEEZER_QUALITY` | no | `FLAC` | Prefer `FLAC`, `MP3_320` or `MP3_128`. |
+| `JELLYFIESTA_ALBUM_DELAY` | no | `2` | Seconds to wait before and between background album backfill tracks. |
 | `ACQUISITION_SOURCE_DIR` | no | — | Read-only local collection of owned audio. |
 | `ACQUISITION_MANIFEST` | no | — | JSON allowlist of local files or HTTPS URLs. |
 | `ACQUISITION_HOSTS` | no | — | Comma-separated allowlist for manifest HTTPS hosts. |
