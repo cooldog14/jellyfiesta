@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -72,3 +74,36 @@ class DeezerCatalog:
                 track.track_number = position
             tracks.append(track)
         return payload, tracks
+
+    @staticmethod
+    def summary(data: dict[str, Any], tracks: list[Track] | None = None) -> dict[str, Any]:
+        artist = data.get("artist") or {}
+        release = data.get("release_date") or ""
+        year = int(release[:4]) if isinstance(release, str) and len(release) >= 4 and release[:4].isdigit() else None
+        album_id = data.get("id")
+        duration = data.get("duration")
+        if duration is None and tracks:
+            duration = sum(t.duration or 0 for t in tracks) or None
+        count = data.get("nb_tracks")
+        if count is None and tracks is not None:
+            count = len(tracks)
+        cover = data.get("cover_xl") or data.get("cover_big") or data.get("cover_medium") or data.get("cover")
+        return {
+            "id": int(album_id) if album_id else None,
+            "title": data.get("title") or "",
+            "artist": artist.get("name") or "",
+            "year": year,
+            "tracks": int(count) if count is not None else None,
+            "duration": int(duration) if duration is not None else None,
+            "cover": cover,
+        }
+
+    async def search_albums(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        query = (query or "").strip()
+        if not query:
+            return []
+        limit = max(1, min(int(limit), 50))
+        payload = await self._get("/search/album?" + urlencode({"q": query, "limit": limit}))
+        items = [item for item in (payload or {}).get("data", []) if isinstance(item, dict) and item.get("id")]
+        details = await asyncio.gather(*(self._get(f"/album/{int(item['id'])}") for item in items))
+        return [self.summary(detail or item) for item, detail in zip(items, details)]

@@ -26,11 +26,12 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, JSONResponse, StreamingResponse, Response
+from pydantic import BaseModel, Field
 from ytmusicapi import YTMusic
 import httpx
 import yt_dlp
 
-from fiesta_engine import AcquisitionEngine, AcquisitionUnavailable, LocalTrackExists, Track, file_response
+from fiesta_engine import AcquisitionEngine, AcquisitionUnavailable, DeezerCatalog, LocalTrackExists, Track, file_response
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -457,6 +458,37 @@ async def acquire_album(deezer_album_id: int):
         raise HTTPException(status_code=502, detail="Album metadata or provider is unavailable.") from ex
     except Exception as ex:
         raise HTTPException(status_code=502, detail="Album acquisition failed.") from ex
+
+
+class AlbumJobRequest(BaseModel):
+    album_id: int = Field(gt=0)
+
+
+@app.get("/search/albums")
+async def search_albums(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50)):
+    results = await engine().catalog.search_albums(q, limit)
+    return {"query": q, "results": results}
+
+
+@app.get("/albums/{deezer_album_id}")
+async def album_detail(deezer_album_id: int):
+    album, tracks = await engine().catalog.get_album(deezer_album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found.")
+    return {"album": DeezerCatalog.summary(album, tracks), "tracks": [t.to_dict() for t in tracks]}
+
+
+@app.post("/jobs/acquire-album", status_code=202)
+async def create_album_job(body: AlbumJobRequest):
+    return engine().create_album_job(body.album_id)
+
+
+@app.get("/jobs/{job_id}")
+def album_job(job_id: str):
+    job = engine().get_album_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Unknown job.")
+    return job
 
 
 @app.api_route("/stream/by-video/{video_id}", methods=["GET", "HEAD"])

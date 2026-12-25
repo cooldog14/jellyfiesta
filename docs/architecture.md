@@ -37,13 +37,12 @@ Every third full 2048-byte chunk is Blowfish-CBC encrypted. The key comes from t
 
 ## Album flow
 
-`POST /acquire/album/{deezer_album_id}`:
+- `GET /search/albums?q=&limit=` searches Deezer albums with summary metadata.
+- `GET /albums/{deezer_album_id}` returns album metadata and its tracklist.
+- `POST /acquire/album/{deezer_album_id}` acquires synchronously and returns acquired, skipped and failed lists.
+- `POST /jobs/acquire-album` with `{"album_id": 123}` creates an async album job; `GET /jobs/{job_id}` reports `queued`, `running`, `done` or `failed` with progress, files and errors.
 
-- Reads album metadata.
-- Uses track order when Deezer omits track numbers.
-- Skips cached or owned tracks.
-- Acquires remaining tracks as configured quality.
-- Returns acquired, skipped and failed lists.
+Album jobs and synchronous album requests are serialized, and a duplicate request for an active album returns the existing job. Jobs are persisted under `JELLYFIESTA_STATE`; interrupted jobs resume on startup and completed tracks are skipped. Album work never blocks `/stream` or `/prepare`. Each album acquisition uses track order when Deezer omits track numbers and skips cached or owned tracks.
 
 ## Queues and efficiency
 

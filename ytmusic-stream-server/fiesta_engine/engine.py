@@ -6,8 +6,9 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from .catalog import DeezerCatalog
 from .library import JellyfinLibrary
@@ -53,7 +54,11 @@ class AcquisitionEngine:
         self._pending: dict[str, Track] = {}
         self._tasks: set[asyncio.Task] = set()
         self._prepared: dict[str, tuple[float, Track, Path | None]] = {}
+        self._album_lock = asyncio.Lock()
+        self._jobs_file = self.state / "jobs.json"
+        self._jobs: dict[str, dict[str, Any]] = {}
         self._load_queue()
+        self._load_jobs()
 
     @classmethod
     def from_env(cls) -> "AcquisitionEngine":
@@ -84,10 +89,50 @@ class AcquisitionEngine:
         tmp.write_text(json.dumps({"pending": [t.to_dict() for t in self._pending.values()]}, indent=2))
         os.replace(tmp, self._queue_file)
 
+    def _load_jobs(self) -> None:
+        if not self._jobs_file.exists():
+            return
+        try:
+            payload = json.loads(self._jobs_file.read_text())
+            jobs = payload.get("jobs", [])
+            if not isinstance(jobs, list):
+                raise ValueError("jobs is not a list")
+            for job in jobs:
+                if isinstance(job, dict) and job.get("job_id") and job.get("album_id"):
+                    self._jobs[job["job_id"]] = job
+        except (OSError, ValueError):
+            log.warning("album job recovery file is invalid; ignoring")
+
+    def _save_jobs(self) -> None:
+        tmp = self._jobs_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"jobs": list(self._jobs.values())}, indent=2))
+        os.replace(tmp, self._jobs_file)
+
+    def _prune_jobs(self) -> None:
+        overflow = len(self._jobs) - 200
+        if overflow <= 0:
+            return
+        finished = sorted(
+            (job.get("created_at", 0), job_id)
+            for job_id, job in self._jobs.items()
+            if job.get("status") in ("done", "failed")
+        )
+        for _, job_id in finished[:overflow]:
+            self._jobs.pop(job_id, None)
+
     async def start(self) -> None:
         """Resume jobs that were pending when the container stopped."""
         for track in list(self._pending.values()):
             self._spawn(track)
+        resumed = False
+        for job in list(self._jobs.values()):
+            if job.get("status") in ("queued", "running"):
+                job["status"] = "queued"
+                job["updated_at"] = int(time.time())
+                resumed = True
+                self._spawn_album_job(job["job_id"])
+        if resumed:
+            self._save_jobs()
 
     def _spawn(self, track: Track) -> asyncio.Task:
         task = asyncio.create_task(self._resume(track))
@@ -100,6 +145,94 @@ class AcquisitionEngine:
             await self.resolve(track)
         except AcquisitionError as ex:
             log.info("pending job did not complete for %s: %s", track.key, type(ex).__name__)
+
+    def _spawn_album_job(self, job_id: str) -> asyncio.Task:
+        task = asyncio.create_task(self._run_album_job(job_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def get_album_job(self, job_id: str) -> dict[str, Any] | None:
+        return self._jobs.get(job_id)
+
+    def create_album_job(self, album_id: int) -> dict[str, Any]:
+        album_id = int(album_id)
+        if album_id <= 0:
+            raise ValueError("album_id must be positive")
+        for job in self._jobs.values():
+            if job.get("album_id") == album_id and job.get("status") in ("queued", "running"):
+                return job
+        now = int(time.time())
+        job_id = uuid.uuid4().hex
+        job = {
+            "job_id": job_id,
+            "album_id": album_id,
+            "status": "queued",
+            "total_tracks": 0,
+            "completed_tracks": 0,
+            "acquired": [],
+            "skipped": [],
+            "failed": [],
+            "files": [],
+            "error": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._jobs[job_id] = job
+        self._prune_jobs()
+        self._save_jobs()
+        self._spawn_album_job(job_id)
+        return job
+
+    async def _run_album_job(self, job_id: str) -> None:
+        job = self._jobs.get(job_id)
+        if not job:
+            return
+
+        def progress(completed: int, total: int) -> None:
+            job["completed_tracks"] = completed
+            job["total_tracks"] = total
+            job["updated_at"] = int(time.time())
+            self._save_jobs()
+
+        try:
+            async with self._album_lock:
+                job["status"] = "running"
+                job["error"] = None
+                job["updated_at"] = int(time.time())
+                self._save_jobs()
+                result = await self._acquire_album(job["album_id"], progress)
+                job["acquired"] = result["acquired"]
+                job["skipped"] = result["skipped"]
+                job["failed"] = result["failed"]
+                job["files"] = [item["path"] for item in result["acquired"]] + [
+                    item["path"] for item in result["skipped"] if item.get("path")
+                ]
+                job["completed_tracks"] = len(result["acquired"]) + len(result["skipped"]) + len(result["failed"])
+                job["total_tracks"] = job["total_tracks"] or job["completed_tracks"]
+                if result["failed"]:
+                    job["status"] = "failed"
+                    keys = ", ".join(item["key"] for item in result["failed"][:3])
+                    job["error"] = f"{len(result['failed'])} of {job['total_tracks']} tracks failed: {keys}"
+                else:
+                    job["status"] = "done"
+        except asyncio.CancelledError:
+            if job.get("status") == "running":
+                job["status"] = "queued"
+                job["updated_at"] = int(time.time())
+                self._save_jobs()
+            raise
+        except AcquisitionUnavailable as ex:
+            job["status"] = "failed"
+            job["error"] = str(ex)
+        except Exception as ex:
+            log.exception("album job %s failed", job_id)
+            job["status"] = "failed"
+            job["error"] = f"{type(ex).__name__}: {ex}"
+        finally:
+            if job.get("status") in ("done", "failed"):
+                job["updated_at"] = int(time.time())
+                self._save_jobs()
 
     def _lock(self, key: str) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -205,11 +338,21 @@ class AcquisitionEngine:
         return await self.resolve(track)
 
     async def acquire_album(self, album_id: int) -> dict[str, Any]:
+        async with self._album_lock:
+            return await self._acquire_album(album_id)
+
+    async def _acquire_album(
+        self,
+        album_id: int,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> dict[str, Any]:
         album, tracks = await self.catalog.get_album(album_id)
         if not tracks:
             raise AcquisitionUnavailable("Deezer album metadata is unavailable.")
+        if progress:
+            progress(0, len(tracks))
         acquired, skipped, failed = [], [], []
-        for track in tracks:
+        for index, track in enumerate(tracks, 1):
             if track.album_id is None:
                 track.album_id = album_id
             was_cached = self.store.lookup(track) is not None
@@ -223,6 +366,8 @@ class AcquisitionEngine:
                 skipped.append({"key": track.key, "local": True})
             except AcquisitionError as ex:
                 failed.append({"key": track.key, "error": type(ex).__name__})
+            if progress:
+                progress(index, len(tracks))
         return {"album_id": album_id, "acquired": acquired, "skipped": skipped, "failed": failed}
 
     def queue_status(self) -> dict[str, Any]:

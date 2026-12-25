@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -44,12 +45,17 @@ class FakeCatalog:
     def __init__(self, tracks=None):
         self.tracks = tracks or {}
         self.albums = {}
+        self.album_meta = {}
+        self.search_results = []
 
     async def get_track(self, deezer_id):
         return self.tracks.get(deezer_id)
 
     async def get_album(self, album_id):
-        return None, self.albums.get(album_id, [])
+        return self.album_meta.get(album_id), self.albums.get(album_id, [])
+
+    async def search_albums(self, query, limit=10):
+        return list(self.search_results[:limit])
 
 
 class JellyfinLibraryTests(unittest.IsolatedAsyncioTestCase):
@@ -230,6 +236,166 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                     downloaded = client.post('/download', params={'deezer_id': 42, 'artist': 'Artist', 'title': 'Song'})
                     self.assertEqual(downloaded.status_code, 200)
                     self.assertTrue(downloaded.json()['ok'])
+            finally:
+                app._engine = old
+                await engine.close()
+
+
+class SlowProvider(CountingProvider):
+    def __init__(self):
+        super().__init__()
+        self.active = 0
+        self.max_active = 0
+
+    async def fetch(self, track, workdir):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            return await super().fetch(track, workdir)
+        finally:
+            self.active -= 1
+
+
+class AlbumJobTests(unittest.IsolatedAsyncioTestCase):
+    async def _wait_job(self, engine, job_id):
+        for _ in range(2000):
+            job = engine.get_album_job(job_id)
+            if job["status"] in ("done", "failed"):
+                return job
+            await asyncio.sleep(0.001)
+        self.fail("album job did not finish")
+
+    async def test_job_lifecycle_deduplicates_active_album_and_skips_cached_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = CountingProvider()
+            catalog = FakeCatalog()
+            catalog.albums[10] = [
+                Track(artist="Artist", title="One", album="Album", deezer_id=1, album_id=10),
+                Track(artist="Artist", title="Two", album="Album", deezer_id=2, album_id=10),
+            ]
+            engine = AcquisitionEngine(root / "inbox", root / "state", provider, StaticLibrary(), catalog)
+            job = engine.create_album_job(10)
+            self.assertEqual(job["status"], "queued")
+            duplicate = engine.create_album_job(10)
+            self.assertEqual(duplicate["job_id"], job["job_id"])
+            done = await self._wait_job(engine, job["job_id"])
+            self.assertEqual(done["status"], "done")
+            self.assertIsNone(done["error"])
+            self.assertEqual(done["total_tracks"], 2)
+            self.assertEqual(done["completed_tracks"], 2)
+            self.assertEqual(len(done["acquired"]), 2)
+            self.assertEqual(len(done["files"]), 2)
+            self.assertTrue(all(Path(path).is_file() for path in done["files"]))
+            self.assertEqual(provider.calls, 2)
+
+            again = engine.create_album_job(10)
+            self.assertNotEqual(again["job_id"], job["job_id"])
+            done_again = await self._wait_job(engine, again["job_id"])
+            self.assertEqual(done_again["status"], "done")
+            self.assertEqual(done_again["acquired"], [])
+            self.assertEqual(len(done_again["skipped"]), 2)
+            self.assertEqual(provider.calls, 2)
+            await engine.close()
+
+    async def test_failed_job_reports_error_and_no_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(), StaticLibrary(), FakeCatalog())
+            job = engine.create_album_job(99)
+            failed = await self._wait_job(engine, job["job_id"])
+            self.assertEqual(failed["status"], "failed")
+            self.assertIn("unavailable", failed["error"])
+            self.assertEqual(failed["files"], [])
+            await engine.close()
+
+    async def test_album_jobs_are_serialized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = SlowProvider()
+            catalog = FakeCatalog()
+            catalog.albums[1] = [Track(artist="A", title="One", album="First", deezer_id=1, album_id=1)]
+            catalog.albums[2] = [Track(artist="A", title="Two", album="Second", deezer_id=2, album_id=2)]
+            engine = AcquisitionEngine(root / "inbox", root / "state", provider, StaticLibrary(), catalog)
+            first = engine.create_album_job(1)
+            second = engine.create_album_job(2)
+            await self._wait_job(engine, first["job_id"])
+            await self._wait_job(engine, second["job_id"])
+            self.assertEqual(provider.max_active, 1)
+            await engine.close()
+
+    async def test_jobs_persist_and_queued_jobs_resume_after_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = FakeCatalog()
+            catalog.albums[10] = [
+                Track(artist="Artist", title="One", album="Album", deezer_id=1, album_id=10),
+                Track(artist="Artist", title="Two", album="Album", deezer_id=2, album_id=10),
+            ]
+            first = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(), StaticLibrary(), catalog)
+            job = first.create_album_job(10)
+            done = await self._wait_job(first, job["job_id"])
+            self.assertEqual(done["status"], "done")
+            await first.close()
+
+            restarted = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(), StaticLibrary(), catalog)
+            self.assertEqual(restarted.get_album_job(job["job_id"])["status"], "done")
+            await restarted.close()
+
+            # Simulate a job interrupted mid-run: it must resume from persisted state.
+            restarted._jobs[job["job_id"]]["status"] = "running"
+            restarted._jobs[job["job_id"]]["files"] = []
+            restarted._save_jobs()
+            resumed = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(), StaticLibrary(), catalog)
+            await resumed.start()
+            final = await self._wait_job(resumed, job["job_id"])
+            self.assertEqual(final["status"], "done")
+            self.assertEqual(len(final["skipped"]), 2)
+            await resumed.close()
+
+
+class AlbumApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_album_search_detail_and_job_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = FakeCatalog()
+            catalog.album_meta[10] = {
+                "id": 10, "title": "Album", "artist": {"name": "Artist"},
+                "release_date": "2020-02-03", "nb_tracks": 1, "duration": 180,
+                "cover_xl": "https://cover/10.jpg",
+            }
+            catalog.albums[10] = [Track(artist="Artist", title="Song", album="Album", deezer_id=42, album_id=10)]
+            catalog.search_results = [{"id": 10, "title": "Album", "artist": "Artist", "year": 2020,
+                                       "tracks": 1, "duration": 180, "cover": "https://cover/10.jpg"}]
+            engine = AcquisitionEngine(root / "inbox", root / "state", CountingProvider(), StaticLibrary(), catalog)
+            old = app._engine
+            app._engine = engine
+            try:
+                with TestClient(app.app) as client:
+                    found = client.get("/search/albums", params={"q": "Album", "limit": 5})
+                    self.assertEqual(found.status_code, 200)
+                    self.assertEqual(found.json()["results"], catalog.search_results)
+                    detail = client.get("/albums/10")
+                    self.assertEqual(detail.status_code, 200)
+                    self.assertEqual(detail.json()["album"]["title"], "Album")
+                    self.assertEqual(detail.json()["tracks"][0]["deezer_id"], 42)
+                    self.assertEqual(client.get("/albums/99").status_code, 404)
+
+                    created = client.post("/jobs/acquire-album", json={"album_id": 10})
+                    self.assertEqual(created.status_code, 202)
+                    job_id = created.json()["job_id"]
+                    for _ in range(2000):
+                        polled = client.get(f"/jobs/{job_id}").json()
+                        if polled["status"] in ("done", "failed"):
+                            break
+                        time.sleep(0.001)
+                    self.assertEqual(polled["status"], "done")
+                    self.assertEqual(len(polled["files"]), 1)
+                    self.assertEqual(client.get("/jobs/unknown").status_code, 404)
+                    self.assertEqual(client.get("/search/albums", params={"q": ""}).status_code, 422)
+                    self.assertEqual(client.get("/health").status_code, 200)
+                    self.assertEqual(client.get("/queue").status_code, 200)
             finally:
                 app._engine = old
                 await engine.close()

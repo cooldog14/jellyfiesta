@@ -75,6 +75,49 @@ class DeezerCatalogTests(unittest.IsolatedAsyncioTestCase):
         _, tracks = await catalog.get_album(1)
         self.assertEqual([t.track_number for t in tracks], [1, 7])
 
+    async def test_search_albums_returns_summary_fields(self):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/search/album":
+                seen["q"] = request.url.params["q"]
+                seen["limit"] = request.url.params["limit"]
+                return httpx.Response(200, json={"data": [
+                    {"id": 1, "title": "Discovery"},
+                    {"id": 2, "title": "Homework"},
+                ]})
+            if request.url.path == "/album/1":
+                return httpx.Response(200, json={
+                    "id": 1, "title": "Discovery", "artist": {"name": "Daft Punk"},
+                    "release_date": "2001-03-07", "nb_tracks": 14, "duration": 3660,
+                    "cover_xl": "https://cover/1.jpg",
+                })
+            if request.url.path == "/album/2":
+                return httpx.Response(404)
+            raise AssertionError(f"unexpected request: {request.url}")
+
+        catalog = DeezerCatalog(transport=httpx.MockTransport(handler))
+        results = await catalog.search_albums("daft punk", 5)
+        self.assertEqual(seen, {"q": "daft punk", "limit": "5"})
+        self.assertEqual(results[0], {
+            "id": 1, "title": "Discovery", "artist": "Daft Punk", "year": 2001,
+            "tracks": 14, "duration": 3660, "cover": "https://cover/1.jpg",
+        })
+        self.assertEqual(results[1]["id"], 2)
+        self.assertEqual(results[1]["artist"], "")
+
+    async def test_search_albums_empty_and_blank_queries(self):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(str(request.url))
+            return httpx.Response(200, json={"data": []})
+
+        catalog = DeezerCatalog(transport=httpx.MockTransport(handler))
+        self.assertEqual(await catalog.search_albums("   "), [])
+        self.assertEqual(await catalog.search_albums("nobody"), [])
+        self.assertEqual(len(calls), 1)
+
 
 class DeezerProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_logs_in_downloads_and_decrypts_flac(self):
