@@ -131,9 +131,59 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(b"fLaC-cached")
             engine = AcquisitionEngine(inbox, root / "state", CountingProvider(), StaticLibrary(), ExplodingCatalog())
-            engine.store.record(Track(artist="Artist", title="Song", deezer_id=42), path)
-            resolved = await engine.resolve(Track(deezer_id=42))
+            engine.store.record(Track(artist="Artist", title="Song", deezer_id=42, album_id=9), path)
+            resolved = await engine.resolve(Track(deezer_id=42, album_id=9))
             self.assertEqual(resolved, path)
+            self.assertFalse(engine._album_tasks)
+            await engine.close()
+
+    async def test_cached_playback_backfills_missing_album_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = CountingProvider()
+            catalog = FakeCatalog()
+            album = [
+                Track(artist="Artist", title="One", album="Album", deezer_id=1, album_id=9, track_number=1),
+                Track(artist="Artist", title="Two", album="Album", deezer_id=2, album_id=9, track_number=2),
+            ]
+            catalog.albums[9] = album
+            engine = AcquisitionEngine(
+                root / "inbox", root / "state", provider, StaticLibrary(), catalog, album_delay=0
+            )
+            await engine.resolve(album[0])
+            await engine.resolve(album[0], complete_album=True)
+            await asyncio.gather(*list(engine._tasks))
+            self.assertEqual(provider.calls, 2)
+            self.assertEqual(set(engine.store.snapshot()), {'deezer:1', 'deezer:2'})
+            self.assertIn(9, engine._album_done)
+            await engine.resolve(album[0], complete_album=True)
+            self.assertFalse(engine._album_tasks)
+            self.assertEqual(provider.calls, 2)
+            await engine.close()
+
+    async def test_playback_acquires_remaining_album_tracks_with_delay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = CountingProvider()
+            catalog = FakeCatalog()
+            album = [
+                Track(artist="Artist", title="One", album="Album", deezer_id=1, album_id=9, track_number=1),
+                Track(artist="Artist", title="Two", album="Album", deezer_id=2, album_id=9, track_number=2),
+                Track(artist="Artist", title="Three", album="Album", deezer_id=3, album_id=9, track_number=3),
+            ]
+            catalog.albums[9] = album
+            engine = AcquisitionEngine(
+                root / "inbox", root / "state", provider, StaticLibrary(), catalog, album_delay=0.05
+            )
+            started = asyncio.get_running_loop().time()
+            path = await engine.resolve(album[0], complete_album=True)
+            self.assertTrue(path.is_file())
+            await asyncio.gather(*list(engine._tasks))
+            self.assertGreaterEqual(asyncio.get_running_loop().time() - started, 0.13)
+            self.assertEqual(provider.calls, 3)
+            self.assertEqual(set(engine.store.snapshot()), {track.key for track in album})
+            self.assertIn(9, engine._album_done)
+            self.assertFalse(engine._album_tasks)
             await engine.close()
 
     async def test_filesystem_provider_acquires_tagged_track_once(self):
@@ -217,6 +267,37 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             manifest.write_text('{"deezer:1": {"url": "http://example.com/a.flac"}}')
             provider = ManifestProvider(manifest, {"allowed.example"})
             self.assertIsNone(await provider.fetch(Track(deezer_id=1), Path(tmp)))
+
+    async def test_app_stream_completes_album_while_serving_track(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (source / "Artist - Song.flac").write_bytes(b"fLaC")
+            (source / "Artist - Next.flac").write_bytes(b"fLaC-next")
+            catalog = FakeCatalog()
+            catalog.albums[9] = [
+                Track(artist="Artist", title="Song", album="Album", deezer_id=42, album_id=9, track_number=1),
+                Track(artist="Artist", title="Next", album="Album", deezer_id=43, album_id=9, track_number=2),
+            ]
+            engine = AcquisitionEngine(root / "inbox", root / "state", FilesystemProvider(source),
+                                       StaticLibrary(), catalog, album_delay=0)
+            old = app._engine
+            app._engine = engine
+            try:
+                with TestClient(app.app) as client:
+                    response = client.get('/stream', params={
+                        'artist': 'Artist', 'title': 'Song', 'deezer_id': 42, 'album_id': 9, 'album': 'Album'
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.content.startswith(b'fLaC'))
+                    deadline = time.monotonic() + 2
+                    while engine._tasks and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual(set(engine.store.snapshot()), {'deezer:42', 'deezer:43'})
+            finally:
+                app._engine = old
+                await engine.close()
 
     async def test_app_stream_uses_engine_and_downloads(self):
         with tempfile.TemporaryDirectory() as tmp:

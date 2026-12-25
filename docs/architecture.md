@@ -19,7 +19,8 @@ The plugin handles discovery, UI injection and playback routing. The engine hand
 2. The engine checks its inbox catalog first.
 3. The engine asks Jellyfin for an owned item.
 4. The engine acquires from a configured provider.
-5. If no provider matches, the engine serves temporary YouTube audio.
+5. If the request is a play (`complete_album=true`) and the track belongs to an album, the engine schedules a background backfill of the remaining album tracks after `JELLYFIESTA_ALBUM_DELAY`, with the same delay between each track.
+6. If no provider matches, the engine serves temporary YouTube audio.
 
 Owned files are returned from disk with proper audio `Content-Type` and Range support.
 
@@ -51,6 +52,7 @@ Album jobs and synchronous album requests are serialized, and a duplicate reques
 - Pending jobs are stored under `JELLYFIESTA_STATE`.
 - Cached files resolve before any Deezer metadata call.
 - Local files never trigger a download.
+- Playback acquires the requested track immediately; remaining album tracks are backfilled in the background, paced by `JELLYFIESTA_ALBUM_DELAY`, and deduplicated per album.
 
 ## Search
 

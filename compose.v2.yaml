@@ -18,6 +18,8 @@ services:
       # Optional Deezer ARL; unset disables direct Deezer acquisition.
       DEEZER_ARL: ${DEEZER_ARL:-}
       DEEZER_QUALITY: ${DEEZER_QUALITY:-FLAC}
+      # Seconds before and between background album backfill tracks.
+      JELLYFIESTA_ALBUM_DELAY: ${JELLYFIESTA_ALBUM_DELAY:-2}
       HOME: /tmp
     volumes:
       - ${MUSIC_ROOT:?Set the host music library root}:/music:ro
