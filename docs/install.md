@@ -38,6 +38,16 @@ MEDIA_NETWORK=media_default
 DEEZER_ARL=<deezer-arl>
 ```
 
+Optional Qobuz acquisition uses:
+
+```text
+QOBUZ_USER_AUTH_TOKEN=<qobuz-user-auth-token>
+QOBUZ_USER_ID=<qobuz-user-id>
+QOBUZ_QUALITY=FLAC_24_HIGH
+```
+
+Add `QOBUZ_APP_ID` and `QOBUZ_APP_SECRET` only for tokens issued outside the Qobuz web player.
+
 Create the Jellyfin API key under Dashboard → Administration → API Keys.
 
 ## 3. Start the engine
@@ -54,7 +64,7 @@ Check health:
 docker exec jellyfiesta-jellyfiesta-1 curl -fsS http://127.0.0.1:8077/health
 ```
 
-Expected: `ok: true`, `provider: filesystem+deezer`, `local_library_configured: true`.
+Expected: `ok: true`, `provider: filesystem+qobuz+deezer`, `local_library_configured: true` (or the providers configured for that deployment).
 
 ## 4. Install the plugin
 

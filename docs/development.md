@@ -28,7 +28,7 @@ Run tests:
 
 ```sh
 cd ytmusic-stream-server
-python3 -m unittest test_engine test_deezer
+python3 -m unittest test_engine test_deezer test_qobuz
 ```
 
 ## Engine build

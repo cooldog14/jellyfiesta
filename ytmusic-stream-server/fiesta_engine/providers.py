@@ -199,6 +199,8 @@ def provider_from_env() -> AudioProvider:
     manifest = os.getenv("ACQUISITION_MANIFEST")
     external_spec = os.getenv("ACQUISITION_EXTERNAL_PROVIDER", "").strip()
     deezer_arl = os.getenv("DEEZER_ARL", "").strip()
+    qobuz_token = os.getenv("QOBUZ_USER_AUTH_TOKEN", "").strip()
+    qobuz_user = os.getenv("QOBUZ_USER_ID", "").strip()
     providers: list[AudioProvider] = []
     if source:
         providers.append(FilesystemProvider(Path(source)))
@@ -207,6 +209,20 @@ def provider_from_env() -> AudioProvider:
         providers.append(ManifestProvider(Path(manifest), hosts))
     if external_spec:
         providers.append(_load_external_provider(external_spec))
+    if qobuz_token and qobuz_user:
+        from .qobuz import QobuzProvider
+        try:
+            providers.append(QobuzProvider(
+                qobuz_token,
+                qobuz_user,
+                os.getenv("QOBUZ_QUALITY", "FLAC_24_HIGH"),
+                os.getenv("QOBUZ_APP_ID", "").strip(),
+                os.getenv("QOBUZ_APP_SECRET", "").strip(),
+            ))
+        except ValueError as ex:
+            log.warning("qobuz acquisition provider disabled: %s", ex)
+    elif qobuz_token or qobuz_user:
+        log.warning("qobuz acquisition provider requires QOBUZ_USER_AUTH_TOKEN and QOBUZ_USER_ID")
     if deezer_arl:
         from .deezer import DeezerProvider
         providers.append(DeezerProvider(deezer_arl, os.getenv("DEEZER_QUALITY", "FLAC")))

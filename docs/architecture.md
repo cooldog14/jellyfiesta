@@ -36,6 +36,16 @@ The Deezer provider:
 
 Every third full 2048-byte chunk is Blowfish-CBC encrypted. The key comes from the track ID and `g4el58wc0zvf9na1`.
 
+The Qobuz provider:
+
+1. Uses configured Qobuz App ID/Secret or extracts the app ID and signing secrets from the web player bundle.
+2. Searches Qobuz for a track matching the requested artist, title and album.
+3. Requests a signed `track/getFileUrl` URL for the configured quality, falling back to lower formats.
+4. Skips sample-only tracks and streams the returned file into the inbox.
+5. Tags the file and records it in the catalog.
+
+Configured providers run in order: filesystem, manifest, external hook, Qobuz, Deezer. A provider that finds no match passes the track to the next one.
+
 ## Album flow
 
 - `GET /search/albums?q=&limit=` searches Deezer albums with summary metadata.

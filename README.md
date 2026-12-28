@@ -2,7 +2,7 @@
 
 Jellyfin music discovery with a local-first acquisition engine.
 
-Discover artists, albums and tracks from Deezer and iTunes. Play owned files first. Acquire missing Deezer tracks as FLAC. Fall back to temporary YouTube audio only when no provider matches.
+Discover artists, albums and tracks from Deezer and iTunes. Play owned files first. Acquire missing tracks from Qobuz or Deezer as FLAC when configured. Fall back to temporary YouTube audio only when no provider matches.
 
 ## Origin
 

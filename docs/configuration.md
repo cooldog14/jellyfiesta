@@ -17,6 +17,11 @@
 | `MEDIA_NETWORK` | no | `media_default` | External Docker network shared with Jellyfin. |
 | `DEEZER_ARL` | no | — | Deezer account ARL. Enables direct Deezer acquisition. |
 | `DEEZER_QUALITY` | no | `FLAC` | Prefer `FLAC`, `MP3_320` or `MP3_128`. |
+| `QOBUZ_USER_AUTH_TOKEN` | no | — | Qobuz user auth token. Enables direct Qobuz acquisition with `QOBUZ_USER_ID`. |
+| `QOBUZ_USER_ID` | no | — | Qobuz user ID. |
+| `QOBUZ_QUALITY` | no | `FLAC_24_HIGH` | Prefer `FLAC_24_HIGH`, `FLAC_24_LOW`, `FLAC_16` or `MP3_320`. |
+| `QOBUZ_APP_ID` | no | — | Optional Qobuz App ID. Set with `QOBUZ_APP_SECRET` to skip web bundle extraction. |
+| `QOBUZ_APP_SECRET` | no | — | Optional Qobuz App Secret paired with `QOBUZ_APP_ID`. |
 | `JELLYFIESTA_ALBUM_DELAY` | no | `2` | Seconds to wait before and between background album backfill tracks. |
 | `ACQUISITION_SOURCE_DIR` | no | — | Read-only local collection of owned audio. |
 | `ACQUISITION_MANIFEST` | no | — | JSON allowlist of local files or HTTPS URLs. |
@@ -58,6 +63,14 @@ HTTPS URLs require `ACQUISITION_HOSTS`. Redirects and unapproved hosts are rejec
 Set `DEEZER_ARL` to enable direct acquisition through Deezer's private API and media endpoint.
 
 Tracks use `BF_CBC_STRIPE` Blowfish-CBC chunks. Quality is `FLAC` by default.
+
+### Qobuz
+
+Set `QOBUZ_USER_AUTH_TOKEN` and `QOBUZ_USER_ID` to enable direct acquisition through Qobuz. When both providers are configured, Qobuz is tried before Deezer and Deezer remains the fallback.
+
+The provider searches Qobuz for a matching artist/title/album, then calls `track/getFileUrl` with a fresh MD5-signed request and downloads the returned FLAC or MP3. Tracks available only as samples are skipped.
+
+Without `QOBUZ_APP_ID`/`QOBUZ_APP_SECRET`, the app ID and signing secrets are extracted from Qobuz's web player bundle and refreshed once on an authorization failure. Tokens issued by non-web apps require the matching App ID/Secret pair.
 
 ### External hook
 

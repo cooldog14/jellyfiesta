@@ -18,6 +18,12 @@ services:
       # Optional Deezer ARL; unset disables direct Deezer acquisition.
       DEEZER_ARL: ${DEEZER_ARL:-}
       DEEZER_QUALITY: ${DEEZER_QUALITY:-FLAC}
+      # Optional Qobuz credentials; unset disables direct Qobuz acquisition.
+      QOBUZ_USER_AUTH_TOKEN: ${QOBUZ_USER_AUTH_TOKEN:-}
+      QOBUZ_USER_ID: ${QOBUZ_USER_ID:-}
+      QOBUZ_APP_ID: ${QOBUZ_APP_ID:-}
+      QOBUZ_APP_SECRET: ${QOBUZ_APP_SECRET:-}
+      QOBUZ_QUALITY: ${QOBUZ_QUALITY:-FLAC_24_HIGH}
       # Seconds before and between background album backfill tracks.
       JELLYFIESTA_ALBUM_DELAY: ${JELLYFIESTA_ALBUM_DELAY:-2}
       HOME: /tmp
