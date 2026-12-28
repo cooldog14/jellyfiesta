@@ -343,9 +343,7 @@ public class MusicSearchActionFilter : IAsyncResultFilter
             var artistGuid = Services.DiscoveryManager.StubGuid("dz-artist", dzArId.ToString());
             artistPair = new[] { new NameGuidPair { Name = e.Artist!, Id = artistGuid } };
         }
-        Guid? albumId = e.DeezerAlbumId is { } dzAlId
-            ? Services.DiscoveryManager.StubGuid("dz-album", dzAlId.ToString())
-            : (Guid?)null;
+        Guid? albumId = _cache.EnsureDeezerAlbumStub(e);
         return new BaseItemDto
         {
             Id = id,

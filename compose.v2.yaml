@@ -26,6 +26,8 @@ services:
       QOBUZ_QUALITY: ${QOBUZ_QUALITY:-FLAC_24_HIGH}
       # Seconds before and between background album backfill tracks.
       JELLYFIESTA_ALBUM_DELAY: ${JELLYFIESTA_ALBUM_DELAY:-2}
+      JELLYFIESTA_PLAYBACK_CONCURRENCY: ${JELLYFIESTA_PLAYBACK_CONCURRENCY:-4}
+      JELLYFIESTA_BACKGROUND_CONCURRENCY: ${JELLYFIESTA_BACKGROUND_CONCURRENCY:-1}
       HOME: /tmp
     volumes:
       - ${MUSIC_ROOT:?Set the host music library root}:/music:ro

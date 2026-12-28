@@ -72,7 +72,7 @@ public class DiscoveryItemCache
         _log = log;
         try
         {
-            var dir = Plugin.Instance?.DataFolderPath;
+            var dir = Plugin.Instance?.DataPath;
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
@@ -100,6 +100,29 @@ public class DiscoveryItemCache
     }
 
     public bool TryGet(Guid id, out Entry? entry) => _entries.TryGetValue(id, out entry!);
+
+    /// <summary>
+    /// Makes sure the Deezer album a track links to is in the cache, so
+    /// Jellyfin's item lookup (and player) finds it instead of a 404.
+    /// </summary>
+    public Guid? EnsureDeezerAlbumStub(Entry track)
+    {
+        if (track.DeezerAlbumId is not long albumId) return null;
+        var id = DiscoveryManager.StubGuid("dz-album", albumId.ToString());
+        if (!_entries.TryGetValue(id, out var existing) || existing is null)
+        {
+            Put(id, new Entry
+            {
+                Kind = "album",
+                Artist = track.Artist,
+                AlbumName = track.AlbumName,
+                DeezerAlbumId = albumId,
+                DeezerArtistId = track.DeezerArtistId,
+                PrimaryImageUrl = track.PrimaryImageUrl,
+            });
+        }
+        return id;
+    }
 
     /// <summary>Snapshot of all entries — useful for startup reregistration.</summary>
     public IReadOnlyDictionary<Guid, Entry> Snapshot() =>

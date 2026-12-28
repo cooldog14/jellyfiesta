@@ -183,6 +183,64 @@ class DeezerProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["media_body"]["track_tokens"], ["session-token"])
         self.assertEqual(seen["media_body"]["media"][0]["formats"][0]["format"], "FLAC")
 
+    async def test_deezer_open_stream_decrypts_and_reports_length(self):
+        track_id = "3135556"
+        plain = bytes((i * 17 + 3) % 256 for i in range(2048 * 4 + 123))
+        encrypted = encrypt_like_cdn(plain, track_id)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            method = request.url.params.get("method")
+            if request.url.host == "www.deezer.com":
+                if method == "deezer.getUserData":
+                    return httpx.Response(200, json={
+                        "results": {
+                            "checkForm": "api-token",
+                            "USER": {"OPTIONS": {"license_token": "license-token"}},
+                        }
+                    })
+                if method == "deezer.pageTrack":
+                    return httpx.Response(200, json={
+                        "results": {"DATA": {"TRACK_TOKEN": "session-token"}}
+                    })
+            if request.url.host == "api.deezer.com":
+                return httpx.Response(200, json={
+                    "id": int(track_id), "title": "Track", "artist": {"name": "Artist"},
+                    "readable": True, "track_token": "public-token",
+                })
+            if request.url.host == "media.deezer.com":
+                return httpx.Response(200, json={"data": [{"media": [
+                    {"format": "FLAC", "sources": [{"url": "https://cdn.example/track.flac"}]},
+                ]}]})
+            if request.url.host == "cdn.example":
+                return httpx.Response(200, content=encrypted)
+            raise AssertionError(f"unexpected request: {request.url}")
+
+        provider = DeezerProvider("arl-test", transport=httpx.MockTransport(handler))
+        track = Track(artist="Artist", title="Track", deezer_id=int(track_id))
+        close_calls = []
+        original_aclose = httpx.Response.aclose
+
+        async def tracking_aclose(response_self):
+            close_calls.append(response_self.status_code)
+            return await original_aclose(response_self)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(httpx.Response, "aclose", tracking_aclose):
+            audio = await provider.open_stream(track, Path(tmp))
+            self.assertIsNotNone(audio)
+            self.assertEqual(audio.extension, ".flac")
+            self.assertEqual(audio.source, "deezer")
+            self.assertEqual(audio.content_length, len(plain))
+            chunks = [chunk async for chunk in audio]
+            self.assertEqual(b"".join(chunks), plain)
+            await audio.aclose()
+            await audio.aclose()
+            self.assertEqual(close_calls.count(200), 1)
+            fetched = await provider.fetch(track, Path(tmp))
+            self.assertIsNotNone(fetched)
+            self.assertEqual(fetched.extension, ".flac")
+            self.assertEqual(fetched.source, "deezer")
+            self.assertEqual(fetched.path.read_bytes(), plain)
+
     async def test_invalid_arl_returns_none_without_writing(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"results": {}})

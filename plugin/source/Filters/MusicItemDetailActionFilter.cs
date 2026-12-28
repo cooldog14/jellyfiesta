@@ -347,7 +347,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                     bool isUniversal = rawPath.IndexOf("/universal", StringComparison.OrdinalIgnoreCase) > 0;
                     if (isUniversal)
                     {
-                        var redirTarget = $"/Audio/{aId:N}/main.mp3";
+                        var redirTarget = $"/Audio/{aId:N}/stream";
                         if (ctx.HttpContext.Request.Query.TryGetValue("ApiKey", out var rak)
                             || ctx.HttpContext.Request.Query.TryGetValue("api_key", out rak))
                         {
@@ -1825,7 +1825,8 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         {
             var toRead = (int)Math.Min(remaining, bufSize);
             var read = await src.ReadAsync(buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (read == 0) break; // upstream EOF before expected
+            if (read == 0)
+                throw new IOException($"Upstream stream ended with {remaining} bytes remaining.");
             await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
             remaining -= read;
         }
@@ -2128,7 +2129,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
         return ids.Count > 0;
     }
 
-    private static BaseItemDto BuildDtoFromCache(Guid id, DiscoveryItemCache.Entry e)
+    private BaseItemDto BuildDtoFromCache(Guid id, DiscoveryItemCache.Entry e)
     {
         var imageTags = new Dictionary<ImageType, string> { [ImageType.Primary] = (e.Kind == "album" ? "online-" : "deezer-") + id.ToString("N") };
         var blurHashes = new Dictionary<ImageType, Dictionary<string, string>> { { ImageType.Primary, new Dictionary<string, string>() } };
@@ -2149,6 +2150,7 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
             artistPair = new[] { new NameGuidPair { Name = artistName, Id = pairId } };
         }
 
+        var trackAlbumId = e.Kind == "track" ? _cache.EnsureDeezerAlbumStub(e) : null;
         return e.Kind switch
         {
             "artist" => MusicSearchActionFilter.BuildArtistDto(id, e.Artist),
@@ -2195,11 +2197,9 @@ public class MusicItemDetailActionFilter : IAsyncActionFilter, IAsyncResultFilte
                 Studios = Array.Empty<NameGuidPair>(),
                 Album = e.AlbumName,
                 AlbumArtist = e.Artist,
-                AlbumId = e.DeezerAlbumId is long dzAlbId2
-                    ? DiscoveryManager.StubGuid("dz-album", dzAlbId2.ToString())
-                    : (Guid?)null,
-                AlbumPrimaryImageTag = e.DeezerAlbumId is long dzAlbId3
-                    ? "deezer-" + DiscoveryManager.StubGuid("dz-album", dzAlbId3.ToString()).ToString("N")
+                AlbumId = trackAlbumId,
+                AlbumPrimaryImageTag = trackAlbumId is { } dzAlbId3
+                    ? "deezer-" + dzAlbId3.ToString("N")
                     : null,
                 RunTimeTicks = e.DurationSeconds.HasValue
                     ? (long?)TimeSpan.FromSeconds(e.DurationSeconds.Value).Ticks : null,

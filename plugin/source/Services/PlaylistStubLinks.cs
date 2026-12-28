@@ -35,7 +35,7 @@ public class PlaylistStubLinks
         _log = log;
         try
         {
-            var dir = Plugin.Instance?.DataFolderPath;
+            var dir = Plugin.Instance?.DataPath;
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);

@@ -4,7 +4,7 @@ audio providers, permanent inbox storage, and range-safe file streaming."""
 from .catalog import DeezerCatalog
 from .engine import AcquisitionEngine, AcquisitionError, AcquisitionUnavailable, LocalTrackExists
 from .models import Track
-from .streaming import file_response
+from .streaming import file_response, progressive_response
 
 __all__ = [
     "AcquisitionEngine",
@@ -14,4 +14,5 @@ __all__ = [
     "LocalTrackExists",
     "Track",
     "file_response",
+    "progressive_response",
 ]

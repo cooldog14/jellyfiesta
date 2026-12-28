@@ -31,7 +31,15 @@ from ytmusicapi import YTMusic
 import httpx
 import yt_dlp
 
-from fiesta_engine import AcquisitionEngine, AcquisitionUnavailable, DeezerCatalog, LocalTrackExists, Track, file_response
+from fiesta_engine import (
+    AcquisitionEngine,
+    AcquisitionUnavailable,
+    DeezerCatalog,
+    LocalTrackExists,
+    Track,
+    file_response,
+    progressive_response,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -417,8 +425,15 @@ async def stream(request: Request, artist: str = Query(""), title: str = Query(.
                  album: str = Query(""), album_id: Optional[int] = Query(None, gt=0)):
     track = _track_from_query(artist, title, deezer_id, duration, album, album_id)
     try:
-        path = await engine().resolve(track, complete_album=True)
-        return await file_response(request, path)
+        if request.method == "HEAD":
+            path = await engine().resolve(track, complete_album=True)
+            return await file_response(request, path)
+        streaming = await engine().open_stream(track, complete_album=True)
+        if streaming.live is not None:
+            return await progressive_response(
+                request, streaming.live, on_reader_closed=engine()._retire_transfer
+            )
+        return await file_response(request, streaming.path)
     except LocalTrackExists:
         raise HTTPException(status_code=409, detail="Track exists in the local library; play the local item.")
     except AcquisitionUnavailable as ex:

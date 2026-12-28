@@ -10,7 +10,7 @@ import httpx
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .models import Track
-from .providers import AudioFile, AudioProvider
+from .providers import AudioFile, AudioProvider, ProgressiveAudio
 
 log = logging.getLogger("jellyfiesta.deezer")
 
@@ -95,61 +95,107 @@ class DeezerProvider(AudioProvider):
         self.transport = transport
 
     async def fetch(self, track: Track, workdir: Path) -> AudioFile | None:
-        if not track.deezer_id:
+        audio = await self.open_stream(track, workdir)
+        if audio is None:
             return None
+        destination = workdir / f"deezer{audio.extension}"
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                transport=self.transport,
-                follow_redirects=True,
-                cookies={"arl": self.arl},
-            ) as client:
-                return await self._fetch(client, track, workdir)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as ex:
-            log.info("deezer acquisition failed for %s: %s", track.key, type(ex).__name__)
-            return None
-
-    async def _fetch(self, client: httpx.AsyncClient, track: Track, workdir: Path) -> AudioFile | None:
-        track_id = str(int(track.deezer_id))
-        api_token, license_token = await self._login(client)
-        track_info = await self._public_track(client, track_id)
-        if track_info.get("readable") is False:
-            log.info("deezer track %s is not readable in this region", track_id)
-            return None
-
-        track_token = str(track_info.get("track_token") or "")
-        page_data = await self._page_track(client, track_id, api_token)
-        if page_data.get("TRACK_TOKEN"):
-            track_token = str(page_data["TRACK_TOKEN"])
-        if not track_token:
-            raise ValueError(f"Deezer track {track_id} has no track token")
-
-        media = await self._media(client, track_token, license_token)
-        if not media:
-            return None
-        format_name, download_url = media
-        extension = ".flac" if format_name == "FLAC" else ".mp3"
-        destination = workdir / f"deezer{extension}"
-        decryptor = DeezerStripeDecryptor(track_id)
-        try:
-            async with client.stream(
-                "GET", download_url, headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
-            ) as response:
-                response.raise_for_status()
-                with destination.open("wb") as handle:
-                    async for data in response.aiter_bytes():
-                        clear = decryptor.update(data)
-                        if clear:
-                            handle.write(clear)
-                    tail = decryptor.finalize()
-                    if tail:
-                        handle.write(tail)
+            with destination.open("wb") as handle:
+                async for clear in audio:
+                    if clear:
+                        handle.write(clear)
             if destination.stat().st_size == 0:
                 raise ValueError("Deezer returned an empty track")
-        except Exception:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as ex:
+            destination.unlink(missing_ok=True)
+            log.info("deezer acquisition failed for %s: %s", track.key, type(ex).__name__)
+            return None
+        except BaseException:
             destination.unlink(missing_ok=True)
             raise
-        return AudioFile(destination, extension, self.name)
+        finally:
+            await audio.aclose()
+        return AudioFile(destination, audio.extension, self.name)
+
+    async def open_stream(self, track: Track, workdir: Path) -> AudioFile | ProgressiveAudio | None:
+        if not track.deezer_id:
+            return None
+        client = httpx.AsyncClient(
+            timeout=self.timeout,
+            transport=self.transport,
+            follow_redirects=True,
+            cookies={"arl": self.arl},
+        )
+        response: httpx.Response | None = None
+        try:
+            track_id = str(int(track.deezer_id))
+            api_token, license_token = await self._login(client)
+            track_info = await self._public_track(client, track_id)
+            if track_info.get("readable") is False:
+                log.info("deezer track %s is not readable in this region", track_id)
+                await client.aclose()
+                return None
+
+            track_token = str(track_info.get("track_token") or "")
+            page_data = await self._page_track(client, track_id, api_token)
+            if page_data.get("TRACK_TOKEN"):
+                track_token = str(page_data["TRACK_TOKEN"])
+            if not track_token:
+                raise ValueError(f"Deezer track {track_id} has no track token")
+
+            media = await self._media(client, track_token, license_token)
+            if not media:
+                await client.aclose()
+                return None
+            format_name, download_url = media
+            extension = ".flac" if format_name == "FLAC" else ".mp3"
+            request = client.build_request(
+                "GET", download_url, headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
+            )
+            response = await client.send(request, stream=True)
+            response.raise_for_status()
+            content_length = None
+            raw_length = response.headers.get("content-length")
+            if raw_length is not None:
+                try:
+                    parsed = int(raw_length)
+                except ValueError:
+                    parsed = 0
+                if parsed > 0:
+                    content_length = parsed
+            decryptor = DeezerStripeDecryptor(track_id)
+
+            async def chunks():
+                async for data in response.aiter_bytes():
+                    clear = decryptor.update(data)
+                    if clear:
+                        yield clear
+                tail = decryptor.finalize()
+                if tail:
+                    yield tail
+
+            async def close() -> None:
+                try:
+                    await response.aclose()
+                finally:
+                    await client.aclose()
+
+            return ProgressiveAudio(extension, self.name, content_length, chunks(), close)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as ex:
+            log.info("deezer acquisition failed for %s: %s", track.key, type(ex).__name__)
+            try:
+                if response is not None:
+                    await response.aclose()
+            finally:
+                await client.aclose()
+            return None
+        except BaseException:
+            try:
+                if response is not None:
+                    await response.aclose()
+            finally:
+                await client.aclose()
+            raise
 
     async def _login(self, client: httpx.AsyncClient) -> tuple[str, str]:
         response = await client.post(

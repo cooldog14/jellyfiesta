@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import mimetypes
 from pathlib import Path
 import re
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+
+from .transfers import LiveTransfer, TransferError
 
 for _ext, _type in (
     (".flac", "audio/flac"),
@@ -79,5 +82,68 @@ async def file_response(request: Request, path: Path, media_type: str | None = N
                     break
                 remaining -= len(chunk)
                 yield chunk
+
+    return StreamingResponse(body(), status_code=status, headers=headers)
+
+
+async def progressive_response(
+    request: Request,
+    transfer: LiveTransfer,
+    on_reader_closed: Callable[[LiveTransfer], None] | None = None,
+) -> Response:
+    size = transfer.content_length
+    if not isinstance(size, int) or size <= 0:
+        await transfer.wait_finished()
+        if transfer.error is not None or transfer.final_path is None:
+            raise HTTPException(status_code=502, detail="Audio transfer failed")
+        return await file_response(request, transfer.final_path)
+
+    media_type = mimetypes.guess_type("x" + transfer.extension)[0] or "application/octet-stream"
+    if request.method == "HEAD":
+        return Response(
+            status_code=200,
+            headers={
+                "Content-Type": media_type,
+                "Content-Length": str(size),
+                "Accept-Ranges": "bytes",
+            },
+        )
+
+    parsed = _parse_range(request.headers.get("range"), size)
+    if parsed == "invalid":
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+        )
+    if parsed is not None and parsed != (0, size - 1):
+        await transfer.wait_finished()
+        if transfer.error is not None or transfer.final_path is None:
+            raise HTTPException(status_code=502, detail="Audio transfer failed")
+        return await file_response(request, transfer.final_path)
+
+    status = 206 if parsed else 200
+    headers = {
+        "Content-Type": media_type,
+        "Content-Length": str(size),
+        "Accept-Ranges": "bytes",
+    }
+    if parsed:
+        headers["Content-Range"] = f"bytes 0-{size - 1}/{size}"
+
+    transfer.open_reader()
+
+    async def body():
+        offset = 0
+        try:
+            while offset < size:
+                chunk = await transfer.read(offset, 64 * 1024)
+                if not chunk:
+                    raise TransferError("transfer ended before content_length")
+                offset += len(chunk)
+                yield chunk
+        finally:
+            transfer.close_reader()
+            if on_reader_closed is not None:
+                on_reader_closed(transfer)
 
     return StreamingResponse(body(), status_code=status, headers=headers)

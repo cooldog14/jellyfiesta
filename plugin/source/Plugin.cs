@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using JellyMusicDiscovery.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
@@ -13,10 +14,15 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public Plugin(IApplicationPaths appPaths, IXmlSerializer xmlSerializer)
         : base(appPaths, xmlSerializer)
     {
+        DataPath = Path.Combine(appPaths.DataPath, "jellyfiesta");
+        Directory.CreateDirectory(DataPath);
         Instance = this;
     }
 
     public static Plugin? Instance { get; private set; }
+
+    /// <summary>Persistent plugin state; kept out of /config/plugins so Jellyfin's plugin scanner never touches it.</summary>
+    public string DataPath { get; }
 
     /// <summary>Captured at plugin registration so filters can stamp BaseItemDto.ServerId on synthetic items.</summary>
     public static string? ServerSystemId { get; set; }

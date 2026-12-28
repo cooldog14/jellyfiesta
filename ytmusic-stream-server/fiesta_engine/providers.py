@@ -26,12 +26,46 @@ class AudioFile:
     source: str
 
 
+class ProgressiveAudio:
+    """An in-progress decrypted audio stream with an explicit cleanup hook."""
+
+    def __init__(
+        self,
+        extension: str,
+        source: str,
+        content_length: int | None,
+        iterator,
+        close,
+    ):
+        self.extension = extension
+        self.source = source
+        self.content_length = content_length
+        self._iterator = iterator
+        self._close = close
+        self._closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> bytes:
+        return await self._iterator.__anext__()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await self._close()
+
+
 class AudioProvider(ABC):
     name = "none"
 
     @abstractmethod
     async def fetch(self, track: Track, workdir: Path) -> AudioFile | None:
         raise NotImplementedError
+
+    async def open_stream(self, track: Track, workdir: Path) -> AudioFile | ProgressiveAudio | None:
+        return await self.fetch(track, workdir)
 
 
 class NoopProvider(AudioProvider):
@@ -266,5 +300,12 @@ class CompositeProvider(AudioProvider):
         for provider in self.providers:
             result = await provider.fetch(track, workdir)
             if result:
+                return result
+        return None
+
+    async def open_stream(self, track: Track, workdir: Path) -> AudioFile | ProgressiveAudio | None:
+        for provider in self.providers:
+            result = await provider.open_stream(track, workdir)
+            if result is not None:
                 return result
         return None

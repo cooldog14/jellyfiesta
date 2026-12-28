@@ -66,7 +66,7 @@ public class DiscoveryPlaylistFeed
 
         try
         {
-            var dir = Plugin.Instance?.DataFolderPath;
+            var dir = Plugin.Instance?.DataPath;
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
@@ -177,9 +177,11 @@ public class DiscoveryPlaylistFeed
         // from YouTube Music's Japan regional chart in the YT Music source.
     };
 
-    // Deezer "Top USA" — a curated editorial playlist (ID stable as of 2025-26).
-    // If Deezer ever rotates the ID we'd see an empty result and need to update.
+    // Deezer "Top USA" / "Top France" — curated editorial playlists (IDs stable
+    // as of 2025-26). If Deezer ever rotates an ID we'd see an empty result
+    // and need to update.
     private const long DeezerTopUsaPlaylistId = 1313621735;
+    private const long DeezerTopFrancePlaylistId = 1109890291;
 
     private async Task RefreshDeezerAsync(CancellationToken ct)
     {
@@ -207,6 +209,31 @@ public class DiscoveryPlaylistFeed
         catch (Exception ex)
         {
             _log.LogDebug(ex, "[mdiscover-feed] US Top 50 fetch failed (non-fatal)");
+        }
+
+        // France Top 50 — Deezer editorial "Top France" chart, first 50 tracks.
+        try
+        {
+            var fr = await _deezer.GetPlaylistTracksAsync(DeezerTopFrancePlaylistId, 50, ct).ConfigureAwait(false);
+            if (fr?.Data is { Count: > 0 } frTracks)
+            {
+                var pl = SynthesizePlaylist("deezer-fr-top50", "🇫🇷 Top 50 France", "Top tracks in France", "deezer");
+                pl.TrackIds.Clear();
+                foreach (var t in frTracks)
+                {
+                    var stubId = MaterializeTrack(t);
+                    if (stubId.HasValue) pl.TrackIds.Add(stubId.Value);
+                }
+                pl.ImageUrl = frTracks.FirstOrDefault()?.Album?.CoverXl
+                    ?? frTracks.FirstOrDefault()?.Album?.CoverBig;
+                pl.FetchedAt = DateTime.UtcNow;
+                _byId[pl.Id] = pl;
+                _log.LogInformation("[mdiscover-feed] Deezer FR Top 50 = {N} tracks", pl.TrackIds.Count);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[mdiscover-feed] FR Top 50 fetch failed (non-fatal)");
         }
 
         // Curated chart playlists.
@@ -271,12 +298,26 @@ public class DiscoveryPlaylistFeed
 
     private async Task RefreshConfiguredDeezerPlaylistsAsync(CancellationToken ct)
     {
-        var configured = Environment.GetEnvironmentVariable("JELLYFIESTA_DEEZER_PLAYLISTS");
+        var configured = Environment.GetEnvironmentVariable("JELLYFIESTA_DEEZER_PLAYLISTS") ?? "";
+        try
+        {
+            var dataDir = Plugin.Instance?.DataPath;
+            if (!string.IsNullOrEmpty(dataDir))
+            {
+                var file = Path.Combine(dataDir, "deezer-playlists.txt");
+                if (File.Exists(file)) configured += "\n" + File.ReadAllText(file);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[mdiscover-feed] could not read deezer-playlists.txt");
+        }
         if (string.IsNullOrWhiteSpace(configured)) return;
 
-        foreach (var rawId in configured.Split(','))
+        var seen = new HashSet<long>();
+        foreach (var rawId in configured.Split(new[] { ',', '\n', '\r', ';' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!long.TryParse(rawId.Trim(), out var playlistId) || playlistId <= 0) continue;
+            if (!TryParseDeezerPlaylistId(rawId, out var playlistId) || !seen.Add(playlistId)) continue;
             try
             {
                 var metadata = await _deezer.GetPlaylistAsync(playlistId, ct).ConfigureAwait(false);
@@ -317,6 +358,27 @@ public class DiscoveryPlaylistFeed
         }
     }
 
+    private static bool TryParseDeezerPlaylistId(string raw, out long playlistId)
+    {
+        playlistId = 0;
+        var value = raw.Trim();
+        if (long.TryParse(value, out playlistId) && playlistId > 0) return true;
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && (uri.Host.Equals("deezer.com", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.EndsWith(".deezer.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            var segments = uri.AbsolutePath.Trim('/').Split('/');
+            var i = Array.FindIndex(segments, s => string.Equals(s, "playlist", StringComparison.OrdinalIgnoreCase));
+            if (i >= 0 && i + 1 < segments.Length
+                && long.TryParse(segments[i + 1], out playlistId) && playlistId > 0)
+            {
+                return true;
+            }
+        }
+        playlistId = 0;
+        return false;
+    }
+
     /// <summary>
     /// Convert a Deezer track into a cached stub Audio item, returning the
     /// stub guid. Reuses existing cache entry if present (deterministic guid).
@@ -339,24 +401,7 @@ public class DiscoveryPlaylistFeed
         };
         _itemCache.Put(stubId, entry);
         _registrar.RegisterStubTrack(stubId, entry);
-
-        // Also opportunistically cache the album so click-through works.
-        if (t.Album is { Id: > 0 } al)
-        {
-            var albumStubId = DiscoveryManager.StubGuid("dz-album", al.Id.ToString());
-            if (!_itemCache.TryGet(albumStubId, out var existing) || existing is null)
-            {
-                _itemCache.Put(albumStubId, new DiscoveryItemCache.Entry
-                {
-                    Kind = "album",
-                    Artist = t.Artist?.Name,
-                    AlbumName = al.Title,
-                    DeezerAlbumId = al.Id,
-                    DeezerArtistId = t.Artist?.Id,
-                    PrimaryImageUrl = al.CoverXl ?? al.CoverBig,
-                });
-            }
-        }
+        _itemCache.EnsureDeezerAlbumStub(entry);
         return stubId;
     }
 
@@ -466,6 +511,8 @@ public class DiscoveryPlaylistFeed
     // -----------------------------------------------------------------
     private static readonly (string Key, string Title, string Sub, Func<RadioBrowserClient, CancellationToken, Task<List<RadioBrowserClient.RadioStation>>> Fetch)[] RadioSections = new[]
     {
+        ("radio-france", "📻 Radio France", "France Inter, France Info, France Culture, France Musique, FIP, Mouv', France Bleu", (c, t) => Task.FromResult(BuildDirectStations(RadioFranceStations!))),
+        ("nts",          "📻 NTS Radio",    "NTS 1 and NTS 2 — London",       (c, t) => Task.FromResult(BuildDirectStations(NtsStations!))),
         ("us-top",      "📻 Top US Stations",      "Most-played in the US",      (Func<RadioBrowserClient, CancellationToken, Task<List<RadioBrowserClient.RadioStation>>>)((c, t) => c.SearchStationsAsync("countrycode=US&order=clickcount&reverse=true", 50, t))),
         // iHeart: the `iheartradio` tag is barely populated in radio-browser
         // (1 station). The reliable identifier is the stream hostname —
@@ -477,6 +524,35 @@ public class DiscoveryPlaylistFeed
         ("rock",        "📻 Rock Radio",            "Rock stations",              (c, t) => c.GetByTagAsync("rock", 30, t)),
         ("news-talk",   "📻 News & Talk",           "News & talk stations",       (c, t) => c.SearchStationsAsync("tag=news&order=clickcount&reverse=true", 30, t)),
     };
+
+    private static readonly (string Uuid, string Name, string Stream, string Country, string Tags)[] RadioFranceStations = new[]
+    {
+        ("rf-france-inter",    "France Inter",    "https://icecast.radiofrance.fr/franceinter-midfi.mp3",    "France", "Radio France"),
+        ("rf-france-info",     "France Info",     "https://icecast.radiofrance.fr/franceinfo-midfi.mp3",     "France", "Radio France"),
+        ("rf-france-culture",  "France Culture",  "https://icecast.radiofrance.fr/franceculture-midfi.mp3",  "France", "Radio France"),
+        ("rf-france-musique",  "France Musique",  "https://icecast.radiofrance.fr/francemusique-midfi.mp3",  "France", "Radio France"),
+        ("rf-fip",             "FIP",             "https://icecast.radiofrance.fr/fip-midfi.mp3",            "France", "Radio France"),
+        ("rf-mouv",            "Mouv'",           "https://icecast.radiofrance.fr/mouv-midfi.mp3",           "France", "Radio France"),
+        ("rf-france-bleu",     "France Bleu",     "https://icecast.radiofrance.fr/fb1071-midfi.mp3",         "France", "Radio France"),
+    };
+
+    private static readonly (string Uuid, string Name, string Stream, string Country, string Tags)[] NtsStations = new[]
+    {
+        ("nts-1", "NTS Radio 1", "https://streams.radiomast.io/nts1", "United Kingdom", "NTS Radio"),
+        ("nts-2", "NTS Radio 2", "https://streams.radiomast.io/nts2", "United Kingdom", "NTS Radio"),
+    };
+
+    private static List<RadioBrowserClient.RadioStation> BuildDirectStations(
+        (string Uuid, string Name, string Stream, string Country, string Tags)[] stations)
+        => stations.Select(s => new RadioBrowserClient.RadioStation
+        {
+            StationUuid = s.Uuid,
+            Name = s.Name,
+            Url = s.Stream,
+            UrlResolved = s.Stream,
+            Country = s.Country,
+            Tags = s.Tags,
+        }).ToList();
 
     /// <summary>
     /// iHeart-network filter: every iHeart-owned station in radio-browser
@@ -759,6 +835,7 @@ public class DiscoveryPlaylistFeed
                 };
                 _itemCache.Put(stubId, updated);
                 _registrar.RegisterStubTrack(stubId, updated);
+                _itemCache.EnsureDeezerAlbumStub(updated);
                 return true;
             }
 

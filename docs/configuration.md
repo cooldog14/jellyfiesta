@@ -64,6 +64,8 @@ Set `DEEZER_ARL` to enable direct acquisition through Deezer's private API and m
 
 Tracks use `BF_CBC_STRIPE` Blowfish-CBC chunks. Quality is `FLAC` by default.
 
+To add public Deezer playlists to Jellyfin's discovery playlists, put playlist IDs or playlist links (one per line or comma-separated) in `deezer-playlists.txt` inside the JellyFiesta plugin data folder (`/config/data/jellyfiesta/deezer-playlists.txt`). The plugin also reads `JELLYFIESTA_DEEZER_PLAYLISTS` from the Jellyfin container environment as a fallback. The public Deezer API only exposes public playlists.
+
 ### Qobuz
 
 Set `QOBUZ_USER_AUTH_TOKEN` and `QOBUZ_USER_ID` to enable direct acquisition through Qobuz. When both providers are configured, Qobuz is tried before Deezer and Deezer remains the fallback.
